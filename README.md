@@ -22,6 +22,7 @@ Existing `/v1` routes require `x-agent-api-key`.
 - `GET /v1/postiz/status` — read-only Postiz connection and integration check; no post or upload is created.
 - `POST /v1/shorts/:id/request-approval` — retry Telegram delivery for an asset still in `received` state.
 - `POST /v1/shorts/:id/publish` — explicit server-to-server publish action; only approved assets pass, and both publication safety switches must be enabled.
+- `POST /v1/shorts/:id/retry-publication` — one manual retry only after a confirmed pre-post failure; the integration set must be unchanged and no Postiz post ID may exist.
 
 There is no scheduler or background polling loop. `/v1/shorts/sync` is manual until scheduling is separately approved.
 
@@ -43,7 +44,7 @@ For a matched job, the publisher verifies `GET /api/assembly/job/:jobId`, then d
 - Telegram webhook requires `TELEGRAM_WEBHOOK_SECRET`; approval is bound to both `TELEGRAM_CHAT_ID` and `TELEGRAM_APPROVER_USER_ID`.
 - Postiz publishing requires both `POSTIZ_AUTO_PUBLISH=true` and `SHORTS_PUBLICATION_ARMED=true`. Both default to false.
 - Telegram approval only records `approved`; it never publishes automatically. A separate explicit `POST /v1/shorts/:id/publish` call is required, and both switches must be on. A test approval click alone therefore cannot create a public post.
-- A Postiz post-creation request with an uncertain result is marked `needs_reconciliation`; it is not blindly retried.
+- A Postiz post-creation request with an uncertain result is marked `needs_reconciliation`; it is never retried automatically. One manual retry is allowed only for a confirmed failure before post creation, with an unchanged integration set and a hard limit of two attempts total.
 - No secrets are committed or returned by status endpoints.
 
 ## Database migration
