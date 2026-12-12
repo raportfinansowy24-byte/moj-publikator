@@ -67,6 +67,12 @@ export function findUniquePipelineRun(jobId: string, runs: Row[], windowMs = DEF
   return { run: candidates[0].run, candidates: 1, deltaMs: Math.abs((candidates[0].timestamp as number) - jobTimestamp) };
 }
 
+export function canRetryPublication(rows: Row[]): boolean {
+  return rows.length > 0 && rows.every((row) =>
+    row.status === "failed" && !row.postiz_post_id && Number(row.attempt_count) < 2
+  );
+}
+
 export function isMp4(bytes: Uint8Array): boolean {
   return bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp" && bytes.length <= MAX_VIDEO_BYTES;
 }
@@ -209,7 +215,7 @@ export function buildPostizSettings(provider: string, meta: SocialMeta): Row {
   throw new Error("Unsupported Postiz provider " + provider);
 }
 
-async function publishApprovedAsset(asset: Row): Promise<void> {
+async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<void> {
   if (!isPostizPublishingEnabled()) return;
   const apiKey = env("POSTIZ_API_KEY");
     let base = env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1";
@@ -220,8 +226,14 @@ async function publishApprovedAsset(asset: Row): Promise<void> {
   }).filter((item): item is { provider: string; id: string } => Boolean(item?.provider && item.id));
   if (!apiKey || !configured.length) throw new Error("Postiz credentials or integrations are not configured");
   const meta = asset.metadata.socialMeta as SocialMeta;
-  const existing = await publisherDb("shorts_publications?select=id,status,postiz_post_id&asset_id=eq." + encodeURIComponent(asset.id));
-  if (existing?.length) throw new Error("Publication already started; automatic retry is blocked");
+  const existing = await publisherDb("shorts_publications?select=id,status,postiz_post_id,attempt_count&asset_id=eq." + encodeURIComponent(asset.id));
+  if (existing?.length) {
+    if (!allowOneRetry || !canRetryPublication(existing)) throw new Error("Publication already started; retry is not safe or the attempt limit was reached");
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id) + "&status=eq.failed", {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ status: "publishing", attempt_count: 2, last_error: null, updated_at: new Date().toISOString() })
+    });
+  }
 
   const integrationsResponse = await fetch(base + "/integrations", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20_000) });
   if (!integrationsResponse.ok) throw new Error("Postiz integrations check failed (" + integrationsResponse.status + ")");
@@ -230,10 +242,12 @@ async function publishApprovedAsset(asset: Row): Promise<void> {
   const available = new Set(integrations.map((item: any) => item.id).filter(Boolean));
   if (configured.some((item) => !available.has(item.id))) throw new Error("One or more configured Postiz integrations are unavailable");
 
-  await publisherDb("shorts_publications", {
-    method: "POST", headers: { Prefer: "return=minimal" },
-    body: JSON.stringify(configured.map((item) => ({ asset_id: asset.id, provider: item.provider, integration_id: item.id, status: "publishing", attempt_count: 1 })))
-  });
+  if (!existing?.length) {
+    await publisherDb("shorts_publications", {
+      method: "POST", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(configured.map((item) => ({ asset_id: asset.id, provider: item.provider, integration_id: item.id, status: "publishing", attempt_count: 1 })))
+    });
+  }
   await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
     method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "publishing", updated_at: new Date().toISOString() })
   });
@@ -252,7 +266,7 @@ async function publishApprovedAsset(asset: Row): Promise<void> {
     await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: "Postiz media upload failed (" + uploadResponse.status + ")", updated_at: new Date().toISOString() }) });
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
     await addEvent(asset.id, "postiz_upload_failed", "publishing", "failed");
-    return;
+    throw new Error("Postiz media upload failed (" + uploadResponse.status + ")");
   }
   const media = await uploadResponse.json() as any;
   if (!media.id || !media.path || !String(media.path).startsWith("https://uploads.postiz.com/")) {
@@ -497,6 +511,18 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!asset || asset.status !== "approved") return json({ error: "Only approved assets can be published" }, 409);
     try { await publishApprovedAsset(asset); return json({ ok: true }); }
     catch (error) { return json({ error: error instanceof Error ? error.message : "Postiz publication failed" }, 502); }
+  }
+  const retryMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/retry-publication$/.exec(url.pathname);
+  if (request.method === "POST" && retryMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isPostizPublishingEnabled()) return json({ error: "Publication is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(retryMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    if (!asset || asset.status !== "failed" || !asset.approved_at) return json({ error: "Only previously approved assets with a failed pre-publication attempt can be retried" }, 409);
+    const attempts = await publisherDb("shorts_publications?select=status,attempt_count,postiz_post_id&asset_id=eq." + encodeURIComponent(asset.id));
+    if (!canRetryPublication(attempts || [])) return json({ error: "Retry is unsafe or the two-attempt limit has been reached" }, 409);
+    try { await publishApprovedAsset(asset, true); return json({ ok: true }); }
+    catch (error) { return json({ error: error instanceof Error ? error.message : "Postiz retry failed" }, 502); }
   }
   const approvalMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/request-approval$/.exec(url.pathname);
   if (request.method === "POST" && approvalMatch) {
