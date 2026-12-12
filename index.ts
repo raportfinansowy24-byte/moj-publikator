@@ -1,5 +1,5 @@
 import { handleShortsRequest } from './src/shortsPipeline.ts';
-const PORT = Number(Bun.env.PORT || 3000);
+const PORT = Number(Bun.env.PORT || 8080);
 const SUPABASE_URL = (Bun.env.SUPABASE_URL || "").replace(/\/$/, "");
 const SUPABASE_SERVICE_ROLE_KEY = Bun.env.SUPABASE_SERVICE_ROLE_KEY || "";
 const AGENT_API_KEY = Bun.env.AGENT_API_KEY || "";

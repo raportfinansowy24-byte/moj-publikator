@@ -7,5 +7,5 @@ COPY package.json ./
 COPY index.ts ./
 COPY src ./src
 
-EXPOSE 3000
+EXPOSE 8080
 CMD ["bun", "run", "start"]
