@@ -275,14 +275,29 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
   }
   const form = new FormData();
   form.set("file", file, asset.filename);
-  const uploadResponse = await fetch(base + "/upload", { method: "POST", headers: { Authorization: apiKey }, body: form, signal: AbortSignal.timeout(120_000) });
+  let uploadResponse: Response;
+  try {
+    uploadResponse = await fetch(base + "/upload", { method: "POST", headers: { Authorization: apiKey }, body: form, signal: AbortSignal.timeout(120_000) });
+  } catch (error) {
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: safeError(error), updated_at: new Date().toISOString() }) });
+    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
+    await addEvent(asset.id, "postiz_upload_transport_failed", "publishing", "failed", { error: safeError(error) });
+    throw error;
+  }
   if (!uploadResponse.ok) {
     await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: "Postiz media upload failed (" + uploadResponse.status + ")", updated_at: new Date().toISOString() }) });
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
     await addEvent(asset.id, "postiz_upload_failed", "publishing", "failed");
     throw new Error("Postiz media upload failed (" + uploadResponse.status + ")");
   }
-  const media = await uploadResponse.json() as any;
+  let media: any;
+  try { media = await uploadResponse.json(); }
+  catch (error) {
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: safeError(error), updated_at: new Date().toISOString() }) });
+    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
+    await addEvent(asset.id, "postiz_upload_response_failed", "publishing", "failed", { error: safeError(error) });
+    throw error;
+  }
   if (!media.id || !media.path || !String(media.path).startsWith("https://uploads.postiz.com/")) {
     await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", last_error: "Postiz returned an invalid media reference", updated_at: new Date().toISOString() }) });
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", updated_at: new Date().toISOString() }) });
