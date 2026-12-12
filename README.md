@@ -1,19 +1,58 @@
 # RaportFinansowy24 Social Listening API
 
-Secure Bun API bridge between the social-listening agent and Supabase.
+Secure Bun API bridge for the Social Listening agent and Supabase. The service now also contains a separate Shorts intake, approval and guarded publication pipeline. It does not generate or modify videos.
 
-## Endpoints
-GET /health
-GET /v1/opportunities
-GET /v1/stats
-POST /v1/opportunities
-POST /v1/runs
+## Existing Social Listening endpoints
 
-All /v1 endpoints require x-agent-api-key.
+- \`GET /health\`
+- \`GET /v1/opportunities\`
+- \`GET /v1/stats\`
+- \`POST /v1/opportunities\`
+- \`POST /v1/runs\`
 
-## Railway variables
-SUPABASE_URL=https://ddishvpzbmjmbtziovgz.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=your-secret-service-role-key
-AGENT_API_KEY=your-secret-agent-key
+Existing \`/v1\` routes require \`x-agent-api-key\`.
 
-Never commit secrets.
+## Shorts publisher endpoints
+
+- \`GET /v1/shorts/status\` — authenticated configuration-presence check; secret values are never returned.
+- \`POST /v1/shorts/sync\` — manually checks completed jobs in the existing generator database, matches existing social metadata, downloads the finished MP4, validates it and sends it for Telegram approval when configured.
+- \`POST /v1/telegram/webhook\` — Telegram approve/reject callback.
+- \`POST /v1/shorts/:id/request-approval\` — retry Telegram delivery for an asset still in \`received\` state.
+- \`POST /v1/shorts/:id/publish\` — explicit server-to-server publish action; only approved assets pass, and both publication safety switches must be enabled.
+
+There is no scheduler or background polling loop. \`/v1/shorts/sync\` is manual until scheduling is separately approved.
+
+## Existing generator integration
+
+The publisher reads, but never changes, the existing generator's Supabase records:
+
+- \`public.short_jobs\` — completed job, output filename, relative output URL, duration and size.
+- \`public.short_pipeline_runs\` — existing script title and \`plan.socialMeta\` for YouTube Shorts, TikTok and Instagram Reels.
+
+The generator currently does not populate \`short_jobs.short_metadata\` or \`short_pipeline_runs.job_id\`. To preserve the existing metadata without modifying the generator, the publisher matches the timestamp embedded in \`stock_script-<timestamp>-<suffix>\` and \`run_flow_<timestamp>_<suffix>\`. The default match window is 10 seconds. A match is accepted only when exactly one eligible run exists in that window. Missing or ambiguous metadata is recorded as \`metadata_missing\`; no metadata is generated or guessed.
+
+For a matched job, the publisher verifies \`GET /api/assembly/job/:jobId\`, then downloads the exact path \`/api/assembly/files/:jobId/:filename\`. It checks the expected job/filename path, HTTP content type, MP4 \`ftyp\` signature and file size. The source assembly metadata and QA report are retained with the asset record. The generator volume is mounted at \`/app/data\`; its assembly cleanup function removes old job directories when invoked, so sync should run soon after a completed render. No generator code or configuration is changed.
+
+## Security and publication controls
+
+- The generator database credential is held only in \`GENERATOR_SUPABASE_SERVICE_ROLE_KEY\`. The code uses it only for read requests to the generator's Supabase REST API.
+- Publisher state and video files use the existing Social Listening Supabase project and a private \`rf24-shorts\` Storage bucket.
+- Telegram webhook requires \`TELEGRAM_WEBHOOK_SECRET\`; approval is bound to both \`TELEGRAM_CHAT_ID\` and \`TELEGRAM_APPROVER_USER_ID\`.
+- Postiz publishing requires both \`POSTIZ_AUTO_PUBLISH=true\` and \`SHORTS_PUBLICATION_ARMED=true\`. Both default to false.
+- Approval alone does not publish while either switch is off.
+- A Postiz post-creation request with an uncertain result is marked \`needs_reconciliation\`; it is not blindly retried.
+- No secrets are committed or returned by status endpoints.
+
+## Database migration
+
+Review \`supabase/migrations/20261212010000_create_shorts_publisher.sql\`. It adds private Shorts asset, event and publication tables plus a private Storage bucket. It does not modify existing Social Listening tables or the generator database. The migration is committed for review only and is not applied automatically.
+
+## Environment
+
+See \`.env.example\`. Required server-side credentials include the publisher Supabase service role, generator Supabase service role, API key, Telegram bot credentials and Postiz credentials. Never expose them in frontend code.
+
+## Checks
+
+- Runtime: Bun (\`bun run start\`)
+- Unit tests: Node.js 22+ (\`npm test\`)
+- No deploy, migration, webhook registration, scheduler or public post is performed by this repository change.
