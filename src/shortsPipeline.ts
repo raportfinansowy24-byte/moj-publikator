@@ -226,9 +226,12 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
   }).filter((item): item is { provider: string; id: string } => Boolean(item?.provider && item.id));
   if (!apiKey || !configured.length) throw new Error("Postiz credentials or integrations are not configured");
   const meta = asset.metadata.socialMeta as SocialMeta;
-  const existing = await publisherDb("shorts_publications?select=id,status,postiz_post_id,attempt_count&asset_id=eq." + encodeURIComponent(asset.id));
+  const existing = await publisherDb("shorts_publications?select=id,status,postiz_post_id,attempt_count,integration_id&asset_id=eq." + encodeURIComponent(asset.id));
   if (existing?.length) {
     if (!allowOneRetry || !canRetryPublication(existing)) throw new Error("Publication already started; retry is not safe or the attempt limit was reached");
+    const oldIds = existing.map((row: Row) => String(row.integration_id)).sort().join("|");
+    const newIds = configured.map((item) => item.id).sort().join("|");
+    if (oldIds !== newIds) throw new Error("Postiz integrations changed since the failed attempt; manual reconciliation is required");
     await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id) + "&status=eq.failed", {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "publishing", attempt_count: 2, last_error: null, updated_at: new Date().toISOString() })
