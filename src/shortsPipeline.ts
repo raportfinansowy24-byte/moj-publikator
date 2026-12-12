@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const TELEGRAM_VIDEO_LIMIT = 45 * 1024 * 1024;
-const DEFAULT_MATCH_WINDOW_MS = 10_000;
+const DEFAULT_MATCH_WINDOW_MS = 5_000;
 const DEFAULT_GENERATOR_URL = "https://remix-bankier-flow-studio-do-pixabay-production.up.railway.app";
 const BUCKET = process.env.SHORTS_STORAGE_BUCKET || "rf24-shorts";
 
@@ -165,7 +165,10 @@ async function sendTelegramApproval(asset: Row): Promise<{ chatId: string; messa
   const file = await downloadFromStorage(asset.storage_path);
   const meta = asset.metadata.socialMeta as SocialMeta;
   const yt = meta.youtubeShorts;
-  const caption = [yt.title, yt.caption, yt.hashtags.join(" ")].filter(Boolean).join("\n\n").slice(0, 1000);
+  const baseCaption = [yt.title, yt.caption, yt.hashtags.join(" ")].filter(Boolean).join("\n\n").slice(0, 780);
+  const matchDelta = Number(asset.metadata.metadataMatchDeltaMs);
+  const qaStatus = String(asset.metadata.render?.qaReport?.status || "not_reported");
+  const caption = baseCaption + "\n\nDopasowanie metadanych: Δ " + matchDelta + " ms | QA: " + qaStatus;
   const form = new FormData();
   form.set("chat_id", chatId);
   form.set("video", file, asset.filename);
