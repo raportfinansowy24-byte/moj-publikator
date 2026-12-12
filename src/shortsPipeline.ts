@@ -196,7 +196,8 @@ async function telegram(method: string, payload: Row): Promise<any> {
 async function publishApprovedAsset(asset: Row): Promise<void> {
   if (!isPostizPublishingEnabled()) return;
   const apiKey = env("POSTIZ_API_KEY");
-  const base = (env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1").replace(/\/+$/, "");
+    let base = env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1";
+    while (base.endsWith("/")) base = base.slice(0, -1);
   const configured = env("POSTIZ_INTEGRATIONS").split(",").map((part) => {
     const split = part.trim().indexOf(":");
     return split > 0 ? { provider: part.trim().slice(0, split).toLowerCase(), id: part.trim().slice(split + 1) } : null;
@@ -427,9 +428,10 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
   }
   if (request.method === "POST" && url.pathname === "/v1/telegram/register") {
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
-    const appUrl = env("APP_URL").replace(/\\/+$/, "");
+    let appUrl = env("APP_URL");
+    while (appUrl.endsWith("/")) appUrl = appUrl.slice(0, -1);
     const secret = env("TELEGRAM_WEBHOOK_SECRET");
-    if (!/^https:\\/\\//i.test(appUrl) || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) return json({ error: "APP_URL or TELEGRAM_WEBHOOK_SECRET is invalid" }, 400);
+    if (!appUrl.startsWith("https://") || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) return json({ error: "APP_URL or TELEGRAM_WEBHOOK_SECRET is invalid" }, 400);
     const result = await telegram("setWebhook", { url: appUrl + "/v1/telegram/webhook", secret_token: secret, allowed_updates: ["callback_query"] });
     return json({ ok: true, result: { url: result?.url || appUrl + "/v1/telegram/webhook" } });
   }
@@ -437,7 +439,8 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
     const apiKey = env("POSTIZ_API_KEY");
     if (!apiKey) return json({ configured: false, reachable: false, integrations: 0 });
-    const base = (env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1").replace(/\\/+$/, "");
+    let base = env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1";
+    while (base.endsWith("/")) base = base.slice(0, -1);
     const [connectedResponse, integrationsResponse] = await Promise.all([
       fetch(base + "/is-connected", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20000) }),
       fetch(base + "/integrations", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20000) })
