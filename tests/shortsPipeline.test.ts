@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import testCase from "node:test";
 import {
   buildPostizSettings,
+  canRetryPublication,
   findUniquePipelineRun,
   isMp4,
   isPostizPublishingEnabled,
@@ -83,4 +84,12 @@ testCase("Postiz provider settings meet platform-required schemas without regene
   assert.equal(instagram.__type, "instagram");
   assert.equal(instagram.post_type, "post");
   assert.equal(instagram.made_with_ai, true);
+});
+
+testCase("publication retry is limited to one confirmed failed pre-post attempt", () => {
+  assert.equal(canRetryPublication([{ status: "failed", attempt_count: 1, postiz_post_id: null }]), true);
+  assert.equal(canRetryPublication([{ status: "failed", attempt_count: 2, postiz_post_id: null }]), false);
+  assert.equal(canRetryPublication([{ status: "needs_reconciliation", attempt_count: 1, postiz_post_id: null }]), false);
+  assert.equal(canRetryPublication([{ status: "failed", attempt_count: 1, postiz_post_id: "post-123" }]), false);
+  assert.equal(canRetryPublication([]), false);
 });
