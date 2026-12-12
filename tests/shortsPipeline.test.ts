@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import testCase from "node:test";
+import { handleShortsRequest } from "../src/shortsPipeline.ts";
 import {
   buildPostizSettings,
   canRetryPublication,
@@ -110,4 +111,78 @@ testCase("Postiz results match both documented string and legacy object integrat
   assert.equal(findPostizPostResult(rows, "youtube-integration")?.postId, "post-youtube");
   assert.equal(findPostizPostResult(rows, "tiktok-integration")?.postId, "post-tiktok");
   assert.equal(findPostizPostResult(rows, "missing"), null);
+});
+
+async function withEnv(values: Record<string, string | null>, run: () => Promise<void>) {
+  const previous = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(values)) {
+    previous.set(key, process.env[key]);
+    if (value === null) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try { await run(); }
+  finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+testCase("shorts status endpoint requires server API key and never exposes secret values", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-secret",
+    SUPABASE_URL: null,
+    SUPABASE_SERVICE_ROLE_KEY: null,
+    GENERATOR_SUPABASE_SERVICE_ROLE_KEY: null,
+    TELEGRAM_BOT_TOKEN: "test-telegram-secret",
+    TELEGRAM_WEBHOOK_SECRET: "test-webhook-secret",
+    POSTIZ_API_KEY: "test-postiz-secret",
+    POSTIZ_AUTO_PUBLISH: null,
+    SHORTS_PUBLICATION_ARMED: null
+  }, async () => {
+    const unauthorized = new Request("https://publisher.test/v1/shorts/status");
+    const denied = await handleShortsRequest(unauthorized, new URL(unauthorized.url));
+    assert.equal(denied?.status, 401);
+
+    const request = new Request("https://publisher.test/v1/shorts/status", {
+      headers: { "x-agent-api-key": "test-agent-secret" }
+    });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 200);
+    const body = await response!.json();
+    assert.equal(body.scheduler_enabled, false);
+    assert.equal(body.postiz_publish_enabled, false);
+    const serialized = JSON.stringify(body);
+    for (const secret of ["test-agent-secret", "test-telegram-secret", "test-webhook-secret", "test-postiz-secret"]) {
+      assert.equal(serialized.includes(secret), false);
+    }
+  });
+});
+
+testCase("public publishing endpoint stays locked unless both independent switches are enabled", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-secret",
+    POSTIZ_AUTO_PUBLISH: "true",
+    SHORTS_PUBLICATION_ARMED: "false"
+  }, async () => {
+    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish", {
+      method: "POST",
+      headers: { "x-agent-api-key": "test-agent-secret" }
+    });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 423);
+  });
+});
+
+testCase("Telegram webhook rejects requests without its secret token", async () => {
+  await withEnv({ TELEGRAM_WEBHOOK_SECRET: null }, async () => {
+    const request = new Request("https://publisher.test/v1/telegram/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({})
+    });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 401);
+  });
 });
