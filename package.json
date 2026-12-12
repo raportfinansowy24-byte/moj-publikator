@@ -1,6 +1,9 @@
 {
   "name": "raportfinansowy24-social-listening-api",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "scripts": { "start": "bun index.ts" }
+  "scripts": {
+    "start": "bun index.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  }
 }

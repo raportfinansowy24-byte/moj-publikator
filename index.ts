@@ -1,3 +1,4 @@
+import { handleShortsRequest } from './src/shortsPipeline.ts';
 const PORT = Number(Bun.env.PORT || 3000);
 const SUPABASE_URL = (Bun.env.SUPABASE_URL || "").replace(/\/$/, "");
 const SUPABASE_SERVICE_ROLE_KEY = Bun.env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -27,6 +28,13 @@ Bun.serve({
   port: PORT,
   async fetch(req) {
     const url = new URL(req.url);
+    try {
+      const shortsResponse = await handleShortsRequest(req, url);
+      if (shortsResponse) return shortsResponse;
+    } catch (error) {
+      console.error('Shorts API error', error instanceof Error ? error.message : 'unknown');
+      return json({ error: 'Shorts API request failed' }, 500);
+    }
     if (req.method === "GET" && url.pathname === "/health")
       return json({ ok: true, service: "raportfinansowy24-social-listening-api", time: new Date().toISOString() });
 
