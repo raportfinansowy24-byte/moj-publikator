@@ -3,7 +3,7 @@ name: Shorts publisher checks
 on:
   push:
     branches:
-      - feat/shorts-publishing-pipeline-20261212
+      - main
   pull_request:
     branches:
       - main
