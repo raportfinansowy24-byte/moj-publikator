@@ -344,7 +344,8 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   const jobId = String(job.id || "");
   let asset = await findAssetBySourceJob(jobId);
   if (asset && asset.status !== "metadata_missing") return { jobId, result: "already_imported", status: asset.status };
-  const windowMs = Number(env("GENERATOR_METADATA_MATCH_WINDOW_MS")) || DEFAULT_MATCH_WINDOW_MS;
+  const requestedWindowMs = Number(env("GENERATOR_METADATA_MATCH_WINDOW_MS"));
+  const windowMs = Number.isFinite(requestedWindowMs) && requestedWindowMs > 0 ? Math.min(requestedWindowMs, DEFAULT_MATCH_WINDOW_MS) : DEFAULT_MATCH_WINDOW_MS;
   const match = findUniquePipelineRun(jobId, runs, windowMs);
   if (!match.run) {
     if (!asset) {
