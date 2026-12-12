@@ -49,7 +49,7 @@ export function isSocialMeta(value: unknown): value is SocialMeta {
     && typeof channel.caption === "string" && channel.caption.trim().length > 0
     && Array.isArray(channel.hashtags)
     && channel.hashtags.every((tag: unknown) => typeof tag === "string")
-    && (!requireTitle || (typeof channel.title === "string" && channel.title.trim().length > 0));
+    && (!requireTitle || (typeof channel.title === "string" && channel.title.trim().length >= 2 && channel.title.trim().length <= 100));
   return validChannel(item.tiktok)
     && validChannel(item.youtubeShorts, true)
     && validChannel(item.instagramReels);
@@ -154,8 +154,7 @@ function socialCaption(meta: SocialMeta, provider: string): string {
         ? meta.instagramReels
         : null;
   if (!channel) throw new Error("No existing social metadata for Postiz provider " + provider);
-  const title = "title" in channel ? channel.title : "";
-  return [title, channel.caption, channel.hashtags.join(" ")].filter(Boolean).join("\n\n");
+  return [channel.caption, channel.hashtags.join(" ")].filter(Boolean).join("\n\n");
 }
 
 async function sendTelegramApproval(asset: Row): Promise<{ chatId: string; messageId: number }> {
@@ -193,6 +192,20 @@ async function telegram(method: string, payload: Row): Promise<any> {
   return result.result;
 }
 
+function postizSettings(provider: string, meta: SocialMeta): Row {
+  const normalized = provider.toLowerCase().replace(/[-_ ]/g, "");
+  if (normalized === "youtube" || normalized === "youtubeshorts") {
+    return { __type: "youtube", title: meta.youtubeShorts.title.trim(), type: "public", selfDeclaredMadeForKids: "no", tags: [], made_with_ai: true };
+  }
+  if (normalized === "tiktok") {
+    return { __type: "tiktok", title: "", privacy_level: "PUBLIC_TO_EVERYONE", duet: false, stitch: false, comment: true, autoAddMusic: "no", brand_content_toggle: false, brand_organic_toggle: false, video_made_with_ai: true, content_posting_method: "DIRECT_POST" };
+  }
+  if (normalized === "instagram" || normalized === "instagramreels") {
+    return { __type: "instagram", post_type: "post", is_trial_reel: false, collaborators: [], made_with_ai: true };
+  }
+  throw new Error("Unsupported Postiz provider " + provider);
+}
+
 async function publishApprovedAsset(asset: Row): Promise<void> {
   if (!isPostizPublishingEnabled()) return;
   const apiKey = env("POSTIZ_API_KEY");
@@ -221,7 +234,14 @@ async function publishApprovedAsset(asset: Row): Promise<void> {
   await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
     method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "publishing", updated_at: new Date().toISOString() })
   });
-  const file = await downloadFromStorage(asset.storage_path);
+  let file: Blob;
+  try { file = await downloadFromStorage(asset.storage_path); }
+  catch (error) {
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: "Private storage download failed", updated_at: new Date().toISOString() }) });
+    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
+    await addEvent(asset.id, "publisher_storage_download_failed", "publishing", "failed");
+    throw error;
+  }
   const form = new FormData();
   form.set("file", file, asset.filename);
   const uploadResponse = await fetch(base + "/upload", { method: "POST", headers: { Authorization: apiKey }, body: form, signal: AbortSignal.timeout(120_000) });
@@ -232,12 +252,17 @@ async function publishApprovedAsset(asset: Row): Promise<void> {
     return;
   }
   const media = await uploadResponse.json() as any;
-  if (!media.id || !media.path || !String(media.path).startsWith("https://uploads.postiz.com/")) throw new Error("Postiz returned an invalid media reference");
+  if (!media.id || !media.path || !String(media.path).startsWith("https://uploads.postiz.com/")) {
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", last_error: "Postiz returned an invalid media reference", updated_at: new Date().toISOString() }) });
+    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", updated_at: new Date().toISOString() }) });
+    await addEvent(asset.id, "postiz_media_reference_invalid", "publishing", "needs_reconciliation");
+    throw new Error("Postiz returned an invalid media reference");
+  }
 
   const posts = configured.map((item) => ({
     integration: { id: item.id },
     value: [{ content: socialCaption(meta, item.provider), image: [{ id: media.id, path: media.path }] }],
-    settings: { __type: item.provider }
+    settings: postizSettings(item.provider, meta)
   }));
   try {
     const response = await fetch(base + "/posts", {
@@ -288,6 +313,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
 
   const run = match.run;
   const socialMeta = run.plan.socialMeta as SocialMeta;
+  const previousStatus = asset?.status || null;
   const generatorBase = (env("GENERATOR_BASE_URL") || DEFAULT_GENERATOR_URL).replace(/\/+$/, "");
   const expectedPath = "/api/assembly/files/" + jobId + "/" + String(job.output_filename || "");
   if (!job.output_filename || job.output_url !== expectedPath) throw new Error("Generator output path does not match the expected job and filename");
@@ -295,11 +321,14 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   if (!statusResponse.ok) throw new Error("Generator assembly status request failed (" + statusResponse.status + ")");
   const assembly = await statusResponse.json() as any;
   if (assembly.renderStatus?.status !== "completed" || assembly.assembledVideo?.filename !== job.output_filename) throw new Error("Generator job is not confirmed completed or filename does not match");
+  if (Number(assembly.assembledVideo?.width) !== 1080 || Number(assembly.assembledVideo?.height) !== 1920) throw new Error("Generator output is not 1080x1920 vertical video");
   if (assembly.assembledVideo?.qaReport?.status === "blocked") throw new Error("Generator QA report is blocked");
   const fileResponse = await fetch(generatorBase + expectedPath, { signal: AbortSignal.timeout(120_000) });
   if (!fileResponse.ok || !(fileResponse.headers.get("content-type") || "").toLowerCase().includes("video/mp4")) throw new Error("Generator MP4 download failed or returned an unexpected content type");
   const bytes = new Uint8Array(await fileResponse.arrayBuffer());
   if (bytes.length < 1024 || bytes.length > MAX_VIDEO_BYTES || !isMp4(bytes)) throw new Error("Downloaded MP4 failed container or size validation");
+  if (Number(assembly.assembledVideo.fileSizeBytes) !== bytes.length) throw new Error("Downloaded MP4 size does not match generator render metadata");
+  if (job.file_size_bytes && Number(job.file_size_bytes) !== bytes.length) throw new Error("Downloaded MP4 size does not match generator job record");
   const hash = createHash("sha256").update(bytes).digest("hex");
   const duplicate = await publisherDb("shorts_assets?select=id,source_job_id,status&sha256=eq." + hash + "&limit=1");
   if (duplicate?.length && duplicate[0].source_job_id !== jobId) return { jobId, result: "duplicate_content", duplicateAssetId: duplicate[0].id };
@@ -328,7 +357,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
     asset = created?.[0];
   }
   if (!asset) throw new Error("Imported asset record could not be read back");
-  await addEvent(asset.id, "asset_imported", "metadata_missing", "received", { source_job_id: jobId, source_pipeline_run_id: run.id, sha256: hash, size_bytes: bytes.length, metadata_match_delta_ms: match.deltaMs });
+  await addEvent(asset.id, "asset_imported", previousStatus, "received", { source_job_id: jobId, source_pipeline_run_id: run.id, sha256: hash, size_bytes: bytes.length, metadata_match_delta_ms: match.deltaMs });
   if (bytes.length <= TELEGRAM_VIDEO_LIMIT && env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")) {
     try {
       const sent = await sendTelegramApproval(asset);
@@ -449,7 +478,8 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     const connected = await connectedResponse.json() as any;
     const body = await integrationsResponse.json() as any;
     const integrations = Array.isArray(body) ? body : body.integrations || [];
-    return json({ configured: true, reachable: true, connected: connected?.connected !== false, integrations: integrations.length, providers: [...new Set(integrations.map((item: any) => String(item.provider || item.identifier || "").toLowerCase()).filter(Boolean))] });
+    const isConnected = connected === true || connected?.connected === true || connected?.isConnected === true;
+    return json({ configured: true, reachable: true, connected: isConnected, integrations: integrations.length, providers: [...new Set(integrations.map((item: any) => String(item.provider || item.identifier || "").toLowerCase()).filter(Boolean))] });
   }
   if (request.method === "POST" && url.pathname === "/v1/telegram/webhook") {
     try { return await telegramWebhook(request); }
