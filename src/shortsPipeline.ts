@@ -395,10 +395,7 @@ async function telegramWebhook(request: Request): Promise<Response> {
     caption: (next === "approved" ? "ZATWIERDZONO\n" : "ODRZUCONO\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\n\n" + (next === "approved" ? "Akceptacja zapisana. Publikacja zależy od dwóch przełączników bezpieczeństwa." : "Materiał nie zostanie opublikowany."),
     reply_markup: { inline_keyboard: [] }
   });
-  if (next === "approved" && isPostizPublishingEnabled()) {
-    try { await publishApprovedAsset({ ...asset, status: "approved" }); }
-    catch (error) { console.error("Postiz publication error", error instanceof Error ? error.message : "unknown"); }
-  }
+  // Approval only records the decision. Public publishing requires a separate explicit /publish request.
   return json({ ok: true });
 }
 
@@ -420,6 +417,36 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
   if (request.method === "POST" && url.pathname === "/v1/shorts/sync") {
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
     return syncCompletedJobs();
+  }
+  if (request.method === "GET" && url.pathname === "/v1/telegram/status") {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!env("TELEGRAM_BOT_TOKEN")) return json({ configured: false, reachable: false });
+    const me = await telegram("getMe", {});
+    const webhook = await telegram("getWebhookInfo", {});
+    return json({ configured: true, reachable: true, bot_username: me?.username || null, webhook_url: webhook?.url || "", pending_update_count: webhook?.pending_update_count || 0, webhook_secret_configured: Boolean(env("TELEGRAM_WEBHOOK_SECRET")) });
+  }
+  if (request.method === "POST" && url.pathname === "/v1/telegram/register") {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const appUrl = env("APP_URL").replace(/\\/+$/, "");
+    const secret = env("TELEGRAM_WEBHOOK_SECRET");
+    if (!/^https:\\/\\//i.test(appUrl) || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) return json({ error: "APP_URL or TELEGRAM_WEBHOOK_SECRET is invalid" }, 400);
+    const result = await telegram("setWebhook", { url: appUrl + "/v1/telegram/webhook", secret_token: secret, allowed_updates: ["callback_query"] });
+    return json({ ok: true, result: { url: result?.url || appUrl + "/v1/telegram/webhook" } });
+  }
+  if (request.method === "GET" && url.pathname === "/v1/postiz/status") {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const apiKey = env("POSTIZ_API_KEY");
+    if (!apiKey) return json({ configured: false, reachable: false, integrations: 0 });
+    const base = (env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1").replace(/\\/+$/, "");
+    const [connectedResponse, integrationsResponse] = await Promise.all([
+      fetch(base + "/is-connected", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20000) }),
+      fetch(base + "/integrations", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20000) })
+    ]);
+    if (!connectedResponse.ok || !integrationsResponse.ok) return json({ configured: true, reachable: false, connected: false, integrations: 0 });
+    const connected = await connectedResponse.json() as any;
+    const body = await integrationsResponse.json() as any;
+    const integrations = Array.isArray(body) ? body : body.integrations || [];
+    return json({ configured: true, reachable: true, connected: connected?.connected !== false, integrations: integrations.length, providers: [...new Set(integrations.map((item: any) => String(item.provider || item.identifier || "").toLowerCase()).filter(Boolean))] });
   }
   if (request.method === "POST" && url.pathname === "/v1/telegram/webhook") {
     try { return await telegramWebhook(request); }
