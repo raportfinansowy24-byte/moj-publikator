@@ -232,10 +232,6 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
     const oldIds = existing.map((row: Row) => String(row.integration_id)).sort().join("|");
     const newIds = configured.map((item) => item.id).sort().join("|");
     if (oldIds !== newIds) throw new Error("Postiz integrations changed since the failed attempt; manual reconciliation is required");
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id) + "&status=eq.failed", {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "publishing", attempt_count: 2, last_error: null, updated_at: new Date().toISOString() })
-    });
   }
 
   const integrationsResponse = await fetch(base + "/integrations", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20_000) });
@@ -245,6 +241,12 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
   const available = new Set(integrations.map((item: any) => item.id).filter(Boolean));
   if (configured.some((item) => !available.has(item.id))) throw new Error("One or more configured Postiz integrations are unavailable");
 
+  if (existing?.length) {
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id) + "&status=eq.failed", {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ status: "publishing", attempt_count: 2, last_error: null, updated_at: new Date().toISOString() })
+    });
+  }
   if (!existing?.length) {
     await publisherDb("shorts_publications", {
       method: "POST", headers: { Prefer: "return=minimal" },
