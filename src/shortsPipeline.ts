@@ -67,6 +67,15 @@ export function findUniquePipelineRun(jobId: string, runs: Row[], windowMs = DEF
   return { run: candidates[0].run, candidates: 1, deltaMs: Math.abs((candidates[0].timestamp as number) - jobTimestamp) };
 }
 
+export function findPostizPostResult(rows: Row[], integrationId: string): Row | null {
+  return rows.find((row) => {
+    const returnedIntegration = typeof row.integration === "string"
+      ? row.integration
+      : row.integration?.id;
+    return returnedIntegration === integrationId;
+  }) || null;
+}
+
 export function canRetryPublication(rows: Row[]): boolean {
   return rows.length > 0 && rows.every((row) =>
     row.status === "failed" && !row.postiz_post_id && Number(row.attempt_count) < 2
@@ -321,7 +330,7 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
     if (!Array.isArray(created) || created.length !== configured.length) throw new Error("Postiz response did not confirm every requested channel");
     const postIds: string[] = [];
     for (const item of configured) {
-      const match = created.find((row: any) => row.integration?.id === item.id);
+      const match = findPostizPostResult(created, item.id);
       const postId = match?.postId || match?.id;
       if (!postId) throw new Error("Postiz did not return a post ID for integration " + item.id);
       postIds.push(postId);
@@ -421,17 +430,40 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   return { jobId, result: "received", assetId: asset.id, runId: run.id };
 }
 
+async function generatorDbAll(path: string, pageSize = 1000): Promise<Row[]> {
+  const { url, key } = generatorDbConfig();
+  const all: Row[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const response = await fetch(url + "/rest/v1/" + path, {
+      headers: {
+        apikey: key,
+        Authorization: "Bearer " + key,
+        "Range-Unit": "items",
+        Range: offset + "-" + (offset + pageSize - 1)
+      },
+      signal: AbortSignal.timeout(25_000)
+    });
+    const body = await response.text();
+    if (!response.ok) throw new Error("Generator database page read failed (" + response.status + ")");
+    const page = body ? JSON.parse(body) : [];
+    if (!Array.isArray(page)) throw new Error("Generator database returned a non-array page");
+    all.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return all;
+}
+
 async function syncCompletedJobs(): Promise<Response> {
   try {
-    const jobs = await generatorDb("short_jobs?select=id,status,output_url,output_filename,duration_seconds,file_size_bytes,short_metadata,created_at,updated_at&status=eq.completed&order=updated_at.desc&limit=100");
-    const runs = await generatorDb("short_pipeline_runs?select=id,title,plan,created_at&order=created_at.desc&limit=100");
+    const jobs = await generatorDbAll("short_jobs?select=id,status,output_url,output_filename,duration_seconds,file_size_bytes,short_metadata,created_at,updated_at&status=eq.completed&order=updated_at.desc,id.asc");
+    const runs = await generatorDbAll("short_pipeline_runs?select=id,title,plan,created_at&order=created_at.desc,id.asc");
     const results = [];
-    for (const job of jobs as Row[]) {
+    for (const job of jobs) {
       if (!job.output_filename || !job.output_url) continue;
-      try { results.push(await importCompletedJob(job, runs as Row[])); }
+      try { results.push(await importCompletedJob(job, runs)); }
       catch (error) { results.push({ jobId: job.id, result: "error", error: safeError(error) }); }
     }
-    return json({ ok: true, checked: jobs.length, results });
+    return json({ ok: true, checked: jobs.length, pages_fully_scanned: true, results });
   } catch (error) {
     return json({ error: safeError(error) }, 502);
   }
