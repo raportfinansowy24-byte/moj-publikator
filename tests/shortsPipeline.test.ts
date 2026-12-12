@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import testCase from "node:test";
 import {
+  buildPostizSettings,
   findUniquePipelineRun,
   isMp4,
   isPostizPublishingEnabled,
@@ -63,4 +64,23 @@ testCase("MP4 validation checks the ISO BMFF ftyp marker and file size", () => {
   assert.equal(isMp4(valid), true);
   assert.equal(isMp4(new Uint8Array(16)), false);
   assert.equal(isMp4(new Uint8Array(8)), false);
+});
+
+testCase("Postiz provider settings meet platform-required schemas without regenerating copy", () => {
+  const youtube = buildPostizSettings("youtube", socialMeta);
+  assert.equal(youtube.__type, "youtube");
+  assert.equal(youtube.title, socialMeta.youtubeShorts.title);
+  assert.equal(youtube.type, "public");
+  assert.equal(youtube.made_with_ai, true);
+
+  const tiktok = buildPostizSettings("tiktok", socialMeta);
+  assert.equal(tiktok.__type, "tiktok");
+  assert.equal(tiktok.privacy_level, "PUBLIC_TO_EVERYONE");
+  assert.equal(tiktok.content_posting_method, "DIRECT_POST");
+  assert.equal(tiktok.video_made_with_ai, true);
+
+  const instagram = buildPostizSettings("instagram", socialMeta);
+  assert.equal(instagram.__type, "instagram");
+  assert.equal(instagram.post_type, "post");
+  assert.equal(instagram.made_with_ai, true);
 });
