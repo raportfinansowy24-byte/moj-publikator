@@ -77,6 +77,15 @@ export function isMp4(bytes: Uint8Array): boolean {
   return bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp" && bytes.length <= MAX_VIDEO_BYTES;
 }
 
+function safeError(error: unknown): string {
+  let message = error instanceof Error ? error.message : "Unknown error";
+  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "POSTIZ_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
+    const secret = env(key);
+    if (secret) message = message.split(secret).join("[redacted]");
+  }
+  return message.slice(0, 240);
+}
+
 function publisherDbConfig() {
   const url = env("SUPABASE_URL").replace(/\/+$/, "");
   const key = env("SUPABASE_SERVICE_ROLE_KEY");
@@ -309,7 +318,7 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", updated_at: new Date().toISOString() }) });
     await addEvent(asset.id, "postiz_published", "approved", "published", { postiz_post_ids: postIds, media_id: media.id });
   } catch (error) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", last_error: error instanceof Error ? error.message : "Unknown Postiz outcome", updated_at: new Date().toISOString() }) });
+    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", last_error: safeError(error), updated_at: new Date().toISOString() }) });
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", updated_at: new Date().toISOString() }) });
     await addEvent(asset.id, "postiz_outcome_unknown", "publishing", "needs_reconciliation");
     throw error;
@@ -390,7 +399,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
       await addEvent(asset.id, "approval_requested", "received", "pending_approval", { telegram_message_id: sent.messageId });
       return { jobId, result: "pending_approval", assetId: asset.id, runId: run.id };
     } catch (error) {
-      await addEvent(asset.id, "telegram_delivery_failed", "received", "received", { error: error instanceof Error ? error.message : "Telegram delivery failed" });
+      await addEvent(asset.id, "telegram_delivery_failed", "received", "received", { error: safeError(error) });
     }
   }
   return { jobId, result: "received", assetId: asset.id, runId: run.id };
@@ -404,11 +413,11 @@ async function syncCompletedJobs(): Promise<Response> {
     for (const job of jobs as Row[]) {
       if (!job.output_filename || !job.output_url) continue;
       try { results.push(await importCompletedJob(job, runs as Row[])); }
-      catch (error) { results.push({ jobId: job.id, result: "error", error: error instanceof Error ? error.message : "Import failed" }); }
+      catch (error) { results.push({ jobId: job.id, result: "error", error: safeError(error) }); }
     }
     return json({ ok: true, checked: jobs.length, results });
   } catch (error) {
-    return json({ error: error instanceof Error ? error.message : "Generator sync failed" }, 502);
+    return json({ error: safeError(error) }, 502);
   }
 }
 
@@ -505,7 +514,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
   }
   if (request.method === "POST" && url.pathname === "/v1/telegram/webhook") {
     try { return await telegramWebhook(request); }
-    catch (error) { console.error("Telegram webhook failed", error instanceof Error ? error.message : "unknown"); return json({ error: "Webhook processing failed" }, 500); }
+    catch (error) { console.error("Telegram webhook failed", safeError(error)); return json({ error: "Webhook processing failed" }, 500); }
   }
   const publishMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish$/.exec(url.pathname);
   if (request.method === "POST" && publishMatch) {
@@ -515,7 +524,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     const asset = rows?.[0];
     if (!asset || asset.status !== "approved") return json({ error: "Only approved assets can be published" }, 409);
     try { await publishApprovedAsset(asset); return json({ ok: true }); }
-    catch (error) { return json({ error: error instanceof Error ? error.message : "Postiz publication failed" }, 502); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   const retryMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/retry-publication$/.exec(url.pathname);
   if (request.method === "POST" && retryMatch) {
@@ -527,7 +536,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     const attempts = await publisherDb("shorts_publications?select=status,attempt_count,postiz_post_id&asset_id=eq." + encodeURIComponent(asset.id));
     if (!canRetryPublication(attempts || [])) return json({ error: "Retry is unsafe or the two-attempt limit has been reached" }, 409);
     try { await publishApprovedAsset(asset, true); return json({ ok: true }); }
-    catch (error) { return json({ error: error instanceof Error ? error.message : "Postiz retry failed" }, 502); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   const approvalMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/request-approval$/.exec(url.pathname);
   if (request.method === "POST" && approvalMatch) {
