@@ -21,3 +21,5 @@ jobs:
         run: npm test
       - name: Bun build
         run: bun build index.ts --target=bun --outfile=/tmp/social-listening-api.js
+      - name: Docker build
+        run: docker build --tag rf24-shorts-publisher:test .
