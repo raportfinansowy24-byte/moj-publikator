@@ -43,6 +43,13 @@ testCase("metadata matcher accepts one unique nearby existing socialMeta run", (
   assert.equal(result.deltaMs, 924);
 });
 
+testCase("metadata matcher refuses a candidate outside the five-second safe window", () => {
+  const run = { id: "run_flow_1797031520708_nt9s7i", plan: { socialMeta }, title: "Too far" };
+  const result = findUniquePipelineRun("stock_script-1797031515707-07zj", [run]);
+  assert.equal(result.run, null);
+  assert.equal(result.candidates, 0);
+});
+
 testCase("metadata matcher refuses ambiguous or absent matches", () => {
   const run = { id: "run_flow_1797031516631_nt9s7i", plan: { socialMeta }, title: "Known title" };
   const ambiguous = findUniquePipelineRun("stock_script-1797031515707-07zj", [run, { ...run, id: "run_flow_1797031517000_abc123" }]);
