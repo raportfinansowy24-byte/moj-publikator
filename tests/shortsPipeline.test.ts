@@ -3,6 +3,7 @@ import testCase from "node:test";
 import {
   buildPostizSettings,
   canRetryPublication,
+  findPostizPostResult,
   findUniquePipelineRun,
   isMp4,
   isPostizPublishingEnabled,
@@ -99,4 +100,14 @@ testCase("publication retry is limited to one confirmed failed pre-post attempt"
   assert.equal(canRetryPublication([{ status: "needs_reconciliation", attempt_count: 1, postiz_post_id: null }]), false);
   assert.equal(canRetryPublication([{ status: "failed", attempt_count: 1, postiz_post_id: "post-123" }]), false);
   assert.equal(canRetryPublication([]), false);
+});
+
+testCase("Postiz results match both documented string and legacy object integration shapes", () => {
+  const rows = [
+    { integration: "youtube-integration", postId: "post-youtube" },
+    { integration: { id: "tiktok-integration" }, postId: "post-tiktok" }
+  ];
+  assert.equal(findPostizPostResult(rows, "youtube-integration")?.postId, "post-youtube");
+  assert.equal(findPostizPostResult(rows, "tiktok-integration")?.postId, "post-tiktok");
+  assert.equal(findPostizPostResult(rows, "missing"), null);
 });
