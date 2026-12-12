@@ -192,7 +192,7 @@ async function telegram(method: string, payload: Row): Promise<any> {
   return result.result;
 }
 
-function postizSettings(provider: string, meta: SocialMeta): Row {
+export function buildPostizSettings(provider: string, meta: SocialMeta): Row {
   const normalized = provider.toLowerCase().replace(/[-_ ]/g, "");
   if (normalized === "youtube" || normalized === "youtubeshorts") {
     return { __type: "youtube", title: meta.youtubeShorts.title.trim(), type: "public", selfDeclaredMadeForKids: "no", tags: [], made_with_ai: true };
@@ -262,7 +262,7 @@ async function publishApprovedAsset(asset: Row): Promise<void> {
   const posts = configured.map((item) => ({
     integration: { id: item.id },
     value: [{ content: socialCaption(meta, item.provider), image: [{ id: media.id, path: media.path }] }],
-    settings: postizSettings(item.provider, meta)
+    settings: buildPostizSettings(item.provider, meta)
   }));
   try {
     const response = await fetch(base + "/posts", {
