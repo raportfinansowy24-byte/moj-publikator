@@ -87,6 +87,16 @@ export function isMp4(bytes: Uint8Array): boolean {
   return bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp" && bytes.length <= MAX_VIDEO_BYTES;
 }
 
+function metadataSha256(metadata: unknown): string {
+  return createHash("sha256").update(JSON.stringify(metadata ?? {})).digest("hex");
+}
+
+export function approvalMatchesAsset(asset: Row): boolean {
+  return Boolean(asset.approved_at && asset.approved_sha256 && asset.approved_metadata_sha256
+    && asset.approved_sha256 === asset.sha256
+    && asset.approved_metadata_sha256 === metadataSha256(asset.metadata));
+}
+
 function safeError(error: unknown): string {
   let message = error instanceof Error ? error.message : "Unknown error";
   for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "POSTIZ_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
@@ -558,7 +568,7 @@ async function telegramWebhook(request: Request): Promise<Response> {
   const next = action === "approve" ? "approved" : "rejected";
   const updated = await publisherDb("shorts_assets?id=eq." + encodeURIComponent(assetId) + "&status=eq.pending_approval", {
     method: "PATCH", headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ status: next, ...(next === "approved" ? { approved_by: senderId, approved_at: new Date().toISOString() } : { rejected_by: senderId, rejected_at: new Date().toISOString() }), updated_at: new Date().toISOString() })
+    body: JSON.stringify({ status: next, ...(next === "approved" ? { approved_by: senderId, approved_at: new Date().toISOString(), approved_sha256: asset.sha256, approved_metadata_sha256: metadataSha256(asset.metadata) } : { rejected_by: senderId, rejected_at: new Date().toISOString(), approved_sha256: null, approved_metadata_sha256: null }), updated_at: new Date().toISOString() })
   });
   if (!updated?.length) return json({ ok: true });
   await addEvent(assetId, "telegram_" + next, "pending_approval", next, { telegram_user_id: senderId }, String(callback.id));
@@ -636,7 +646,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!isPostizPublishingEnabled()) return json({ error: "Publication is disabled by configuration" }, 423);
     const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(publishMatch[1]) + "&limit=1");
     const asset = rows?.[0];
-    if (!asset || asset.status !== "approved") return json({ error: "Only approved assets can be published" }, 409);
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) return json({ error: "Asset approval is missing or no longer matches the current MP4 and metadata" }, 409);
     try { await publishApprovedAsset(asset); return json({ ok: true }); }
     catch (error) { return json({ error: safeError(error) }, 502); }
   }
@@ -646,7 +656,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!isPostizPublishingEnabled()) return json({ error: "Publication is disabled by configuration" }, 423);
     const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(retryMatch[1]) + "&limit=1");
     const asset = rows?.[0];
-    if (!asset || asset.status !== "failed" || !asset.approved_at) return json({ error: "Only previously approved assets with a failed pre-publication attempt can be retried" }, 409);
+    if (!asset || asset.status !== "failed" || !approvalMatchesAsset(asset)) return json({ error: "Only unchanged, previously approved assets can be retried" }, 409);
     const attempts = await publisherDb("shorts_publications?select=status,attempt_count,postiz_post_id&asset_id=eq." + encodeURIComponent(asset.id));
     if (!canRetryPublication(attempts || [])) return json({ error: "Retry is unsafe or the two-attempt limit has been reached" }, 409);
     try { await publishApprovedAsset(asset, true); return json({ ok: true }); }
