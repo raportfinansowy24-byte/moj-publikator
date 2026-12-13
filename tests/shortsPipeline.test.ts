@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import testCase from "node:test";
 import { handleShortsRequest } from "../src/shortsPipeline.ts";
 import {
+  approvalMatchesAsset,
   buildPostizSettings,
   canRetryPublication,
   findPostizPostResult,
@@ -18,6 +19,22 @@ const socialMeta = {
   youtubeShorts: { title: "Short title", caption: "YouTube caption", hashtags: ["#shorts"] },
   instagramReels: { caption: "Reels caption", hashtags: ["#reels"] }
 };
+
+
+testCase("human approval is bound to the exact MP4 and metadata checksums", () => {
+  const asset = {
+    approved_at: "2026-12-13T00:00:00.000Z",
+    sha256: "a".repeat(64),
+    approved_sha256: "a".repeat(64),
+    metadata: { socialMeta, scriptTitle: "Reviewed title" }
+  };
+  const { createHash } = require("node:crypto");
+  asset.approved_metadata_sha256 = createHash("sha256").update(JSON.stringify(asset.metadata)).digest("hex");
+  assert.equal(approvalMatchesAsset(asset), true);
+  assert.equal(approvalMatchesAsset({ ...asset, sha256: "b".repeat(64) }), false);
+  assert.equal(approvalMatchesAsset({ ...asset, metadata: { ...asset.metadata, scriptTitle: "Changed after approval" } }), false);
+  assert.equal(approvalMatchesAsset({ ...asset, approved_at: null }), false);
+});
 
 testCase("publisher requires both independent publication switches", () => {
   assert.equal(isPostizPublishingEnabled("", ""), false);
