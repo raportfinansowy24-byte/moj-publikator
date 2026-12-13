@@ -39,7 +39,7 @@ For a matched job, the publisher verifies `GET /api/assembly/job/:jobId`, then d
 
 ## Google Drive archive adapter
 
-The server-side adapter in `src/googleDrive.ts` archives the original MP4 and a JSON sidecar containing the existing metadata. It uses a dedicated Google OAuth refresh token and a configured Drive folder; AI Studio's connected Drive session is not implicitly shared with Railway. Configure `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID` as Railway server variables. The adapter checks `appProperties.rf24JobId` before upload to prevent duplicate MP4 archives. It is not automatically invoked until the publisher's destination status schema and approval policy are wired in a follow-up change.
+The server-side adapter in `src/googleDrive.ts` archives the original MP4 and a JSON sidecar containing the existing metadata. It uses a dedicated Google OAuth refresh token and a configured Drive folder; AI Studio's connected Drive session is not implicitly shared with Railway. Configure `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID` as Railway server variables. The adapter checks `appProperties.rf24JobId` separately for the MP4 and metadata sidecar, records a SHA-256 checksum in the MP4 and sidecar metadata, rejects ambiguous duplicates or checksum conflicts, and repairs an interrupted upload by creating a missing sidecar on retry. It is not automatically invoked until the publisher's destination status schema and approval policy are wired in a follow-up change.
 
 ## Security and publication controls
 
