@@ -37,6 +37,10 @@ The generator currently does not populate `short_jobs.short_metadata` or `short_
 
 For a matched job, the publisher verifies `GET /api/assembly/job/:jobId`, then downloads the exact path `/api/assembly/files/:jobId/:filename`. It checks the expected job/filename path, HTTP content type, MP4 `ftyp` signature and file size. The source assembly metadata and QA report are retained with the asset record. The generator volume is mounted at `/app/data`; its assembly cleanup function removes old job directories when invoked, so sync should run soon after a completed render. No generator code or configuration is changed. The generator's job-status and file-download GET routes currently have no authentication middleware in the inspected server; this publisher calls them only from its backend, but the source routes remain publicly reachable. Treat this as a deployment security blocker to review before enabling production sync. Resolving it inside the generator would require a separately approved generator change; this PR does not make that change.
 
+## Google Drive archive adapter
+
+The server-side adapter in `src/googleDrive.ts` archives the original MP4 and a JSON sidecar containing the existing metadata. It uses a dedicated Google OAuth refresh token and a configured Drive folder; AI Studio's connected Drive session is not implicitly shared with Railway. Configure `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID` as Railway server variables. The adapter checks `appProperties.rf24JobId` before upload to prevent duplicate MP4 archives. It is not automatically invoked until the publisher's destination status schema and approval policy are wired in a follow-up change.
+
 ## Security and publication controls
 
 - The generator database credential is held only in `GENERATOR_SUPABASE_SERVICE_ROLE_KEY`. The code uses it only for read requests to the generator's Supabase REST API.
