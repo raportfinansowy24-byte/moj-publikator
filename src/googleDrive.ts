@@ -2,8 +2,10 @@ const env = (key: string) => (process.env[key] || "").trim();
 
 export type DriveArchiveResult = {
   fileId: string;
+  metadataFileId: string;
   name: string;
   webViewLink: string | null;
+  checksumSha256: string;
   alreadyArchived: boolean;
 };
 
@@ -23,17 +25,9 @@ function requiredDriveConfig() {
 async function accessToken(): Promise<string> {
   if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.value;
   const { clientId, clientSecret, refreshToken } = requiredDriveConfig();
-  const body = new URLSearchParams({
-    client_id: clientId,
-    client_secret: clientSecret,
-    refresh_token: refreshToken,
-    grant_type: "refresh_token"
-  });
+  const body = new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" });
   const response = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body,
-    signal: AbortSignal.timeout(20_000)
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(20_000)
   });
   const result = await response.json() as { access_token?: string; expires_in?: number };
   if (!response.ok || !result.access_token) throw new Error("Google Drive OAuth refresh failed (" + response.status + ")");
@@ -43,6 +37,39 @@ async function accessToken(): Promise<string> {
 
 function escapeDriveQuery(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+type DriveFile = { id: string; name: string; webViewLink?: string; appProperties?: Record<string, string> };
+
+async function findDriveFile(token: string, folderId: string, jobId: string, type: "video" | "metadata"): Promise<DriveFile | null> {
+  const typeFilter = type === "video" ? "mimeType = 'video/mp4'" : "mimeType = 'application/json'";
+  const extra = type === "metadata" ? " and appProperties has { key='rf24ArchiveType' and value='metadata' }" : "";
+  const q = "trashed = false and " + typeFilter + " and '" + escapeDriveQuery(folderId) + "' in parents and appProperties has { key='rf24JobId' and value='" + escapeDriveQuery(jobId) + "' }" + extra;
+  const response = await fetch("https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) + "&fields=files(id,name,webViewLink,appProperties)&pageSize=100", {
+    headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(20_000)
+  });
+  if (!response.ok) throw new Error("Google Drive " + type + " lookup failed (" + response.status + ")");
+  const result = await response.json() as { files?: DriveFile[] };
+  const files = result.files || [];
+  if (files.length > 1) throw new Error("Google Drive archive conflict: multiple " + type + " files exist for source job " + jobId);
+  return files[0] || null;
+}
+
+async function uploadMultipart(token: string, metadata: Record<string, unknown>, mimeType: string, bytes: Uint8Array, timeoutMs: number): Promise<{ id?: string; name?: string; webViewLink?: string }> {
+  const boundary = "rf24_" + crypto.randomUUID().replace(/-/g, "");
+  const prefix = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify(metadata) + "\r\n--" + boundary + "\r\nContent-Type: " + mimeType + "\r\n\r\n";
+  const suffix = "\r\n--" + boundary + "--";
+  const encoder = new TextEncoder();
+  const first = encoder.encode(prefix), last = encoder.encode(suffix);
+  const body = new Uint8Array(first.length + bytes.length + last.length);
+  body.set(first, 0); body.set(bytes, first.length); body.set(last, first.length + bytes.length);
+  const response = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink", {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary },
+    body, signal: AbortSignal.timeout(timeoutMs)
+  });
+  const created = await response.json() as { id?: string; name?: string; webViewLink?: string };
+  if (!response.ok || !created.id) throw new Error("Google Drive " + mimeType + " upload failed (" + response.status + ")");
+  return created;
 }
 
 export async function archiveShortToGoogleDrive(input: {
@@ -56,62 +83,39 @@ export async function archiveShortToGoogleDrive(input: {
   if (!input.filename.toLowerCase().endsWith(".mp4") || input.video.size < 1024) throw new Error("Invalid MP4 archive input");
 
   const token = await accessToken();
-  const q = "trashed = false and mimeType = 'video/mp4' and '" + escapeDriveQuery(folderId) + "' in parents and appProperties has { key='rf24JobId' and value='" + escapeDriveQuery(input.jobId) + "' }";
-  const lookup = await fetch("https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) + "&fields=files(id,name,webViewLink)&pageSize=1", {
-    headers: { Authorization: "Bearer " + token },
-    signal: AbortSignal.timeout(20_000)
-  });
-  if (!lookup.ok) throw new Error("Google Drive archive lookup failed (" + lookup.status + ")");
-  const existing = await lookup.json() as { files?: Array<{ id: string; name: string; webViewLink?: string }> };
-  if (existing.files?.[0]) {
-    const file = existing.files[0];
-    return { fileId: file.id, name: file.name, webViewLink: file.webViewLink || null, alreadyArchived: true };
+  const videoBytes = new Uint8Array(await input.video.arrayBuffer());
+  const digest = await crypto.subtle.digest("SHA-256", videoBytes);
+  const checksumSha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  let videoFile = await findDriveFile(token, folderId, input.jobId, "video");
+
+  if (videoFile?.appProperties?.rf24Sha256 && videoFile.appProperties.rf24Sha256 !== checksumSha256) {
+    throw new Error("Google Drive archive conflict: existing MP4 checksum differs for source job " + input.jobId);
+  }
+  if (!videoFile) {
+    const created = await uploadMultipart(token, {
+      name: input.filename, parents: [folderId], mimeType: "video/mp4",
+      appProperties: { rf24JobId: input.jobId, rf24ArchiveVersion: "2", rf24Sha256: checksumSha256 },
+      description: "RaportFinansowy24 Shorts archive. Original source MP4; checksum SHA-256 is recorded in appProperties."
+    }, "video/mp4", videoBytes, 180_000);
+    videoFile = { id: created.id!, name: created.name || input.filename, webViewLink: created.webViewLink };
   }
 
-  const boundary = "rf24_" + crypto.randomUUID().replace(/-/g, "");
-  const metadata = {
-    name: input.filename,
-    parents: [folderId],
-    mimeType: "video/mp4",
-    appProperties: { rf24JobId: input.jobId, rf24ArchiveVersion: "1" },
-    description: "RaportFinansowy24 Shorts archive. Original generator metadata is stored in appProperties and accompanying JSON metadata file."
-  };
-  const metadataPart = JSON.stringify(metadata);
-  const prefix = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + metadataPart + "\r\n--" + boundary + "\r\nContent-Type: video/mp4\r\n\r\n";
-  const suffix = "\r\n--" + boundary + "--";
-  const videoBytes = new Uint8Array(await input.video.arrayBuffer());
-  const bodyBytes = new Uint8Array(new TextEncoder().encode(prefix).length + videoBytes.length + new TextEncoder().encode(suffix).length);
-  let offset = 0;
-  const first = new TextEncoder().encode(prefix);
-  const last = new TextEncoder().encode(suffix);
-  bodyBytes.set(first, offset); offset += first.length;
-  bodyBytes.set(videoBytes, offset); offset += videoBytes.length;
-  bodyBytes.set(last, offset);
-  const upload = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + boundary },
-    body: bodyBytes,
-    signal: AbortSignal.timeout(180_000)
-  });
-  const created = await upload.json() as { id?: string; name?: string; webViewLink?: string };
-  if (!upload.ok || !created.id) throw new Error("Google Drive MP4 upload failed (" + upload.status + ")");
+  // Repair a partial archive: a previous attempt may have uploaded the MP4 but failed before its JSON sidecar.
+  let metadataFile = await findDriveFile(token, folderId, input.jobId, "metadata");
+  if (!metadataFile) {
+    const metadataName = input.filename.replace(/\.mp4$/i, ".metadata.json");
+    const sidecar = new TextEncoder().encode(JSON.stringify({
+      jobId: input.jobId, sourceFilename: input.filename, checksumSha256, metadata: input.metadata
+    }, null, 2));
+    const created = await uploadMultipart(token, {
+      name: metadataName, parents: [folderId], mimeType: "application/json",
+      appProperties: { rf24JobId: input.jobId, rf24ArchiveType: "metadata", rf24ArchiveVersion: "2", rf24Sha256: checksumSha256 }
+    }, "application/json", sidecar, 30_000);
+    metadataFile = { id: created.id!, name: created.name || metadataName };
+  }
 
-  const metadataName = input.filename.replace(/\.mp4$/i, ".metadata.json");
-  const metadataBody = new Blob([JSON.stringify({ jobId: input.jobId, sourceFilename: input.filename, metadata: input.metadata }, null, 2)], { type: "application/json" });
-  const metadataBoundary = "rf24meta_" + crypto.randomUUID().replace(/-/g, "");
-  const metadataPrefix = "--" + metadataBoundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + JSON.stringify({ name: metadataName, parents: [folderId], mimeType: "application/json", appProperties: { rf24JobId: input.jobId, rf24ArchiveType: "metadata" } }) + "\r\n--" + metadataBoundary + "\r\nContent-Type: application/json\r\n\r\n";
-  const metadataSuffix = "\r\n--" + metadataBoundary + "--";
-  const metadataBytes = new Uint8Array(await metadataBody.arrayBuffer());
-  const metaPrefixBytes = new TextEncoder().encode(metadataPrefix);
-  const metaSuffixBytes = new TextEncoder().encode(metadataSuffix);
-  const multipart = new Uint8Array(metaPrefixBytes.length + metadataBytes.length + metaSuffixBytes.length);
-  multipart.set(metaPrefixBytes, 0); multipart.set(metadataBytes, metaPrefixBytes.length); multipart.set(metaSuffixBytes, metaPrefixBytes.length + metadataBytes.length);
-  const metaUpload = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + metadataBoundary },
-    body: multipart,
-    signal: AbortSignal.timeout(30_000)
-  });
-  if (!metaUpload.ok) throw new Error("Google Drive metadata sidecar upload failed (" + metaUpload.status + "); MP4 file ID " + created.id + " requires reconciliation");
-  return { fileId: created.id, name: created.name || input.filename, webViewLink: created.webViewLink || null, alreadyArchived: false };
+  return {
+    fileId: videoFile.id, metadataFileId: metadataFile.id, name: videoFile.name,
+    webViewLink: videoFile.webViewLink || null, checksumSha256, alreadyArchived: Boolean(videoFile && metadataFile)
+  };
 }
