@@ -87,6 +87,8 @@ export async function archiveShortToGoogleDrive(input: {
   const digest = await crypto.subtle.digest("SHA-256", videoBytes);
   const checksumSha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
   let videoFile = await findDriveFile(token, folderId, input.jobId, "video");
+  let metadataFile = await findDriveFile(token, folderId, input.jobId, "metadata");
+  const alreadyArchived = Boolean(videoFile && metadataFile);
 
   if (videoFile?.appProperties?.rf24Sha256 && videoFile.appProperties.rf24Sha256 !== checksumSha256) {
     throw new Error("Google Drive archive conflict: existing MP4 checksum differs for source job " + input.jobId);
@@ -101,7 +103,6 @@ export async function archiveShortToGoogleDrive(input: {
   }
 
   // Repair a partial archive: a previous attempt may have uploaded the MP4 but failed before its JSON sidecar.
-  let metadataFile = await findDriveFile(token, folderId, input.jobId, "metadata");
   if (!metadataFile) {
     const metadataName = input.filename.replace(/\.mp4$/i, ".metadata.json");
     const sidecar = new TextEncoder().encode(JSON.stringify({
@@ -116,6 +117,6 @@ export async function archiveShortToGoogleDrive(input: {
 
   return {
     fileId: videoFile.id, metadataFileId: metadataFile.id, name: videoFile.name,
-    webViewLink: videoFile.webViewLink || null, checksumSha256, alreadyArchived: Boolean(videoFile && metadataFile)
+    webViewLink: videoFile.webViewLink || null, checksumSha256, alreadyArchived
   };
 }
