@@ -50,8 +50,8 @@ test("Drive retry repairs a missing metadata sidecar without uploading the MP4 t
         }] : [] });
       }
       if (url.startsWith("https://www.googleapis.com/upload/drive/v3/files?")) {
-        const type = new Headers(init?.headers).get("Content-Type") || "";
-        if (type.includes("video/mp4")) {
+        const bodyText = new TextDecoder().decode(init?.body as Uint8Array);
+        if (bodyText.includes("Content-Type: video/mp4")) {
           videoUploads++;
           videoExists = true;
           return Response.json({ id:"video-1", name:"short.mp4", webViewLink:"https://drive.google.test/video-1" });
