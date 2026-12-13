@@ -36,3 +36,14 @@ alter table public.shorts_publications
 create unique index if not exists shorts_publications_external_post_uidx
   on public.shorts_publications(external_post_id)
   where external_post_id is not null;
+
+-- Bind a human approval to the exact media and metadata snapshot reviewed.
+alter table public.shorts_assets
+  add column if not exists approved_sha256 text,
+  add column if not exists approved_metadata_sha256 text;
+
+alter table public.shorts_assets
+  add constraint shorts_assets_approved_sha256_format
+    check (approved_sha256 is null or approved_sha256 ~ '^[a-f0-9]{64}$'),
+  add constraint shorts_assets_approved_metadata_sha256_format
+    check (approved_metadata_sha256 is null or approved_metadata_sha256 ~ '^[a-f0-9]{64}$');
