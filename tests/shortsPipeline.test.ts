@@ -23,16 +23,17 @@ const socialMeta = {
 
 
 testCase("human approval is bound to the exact MP4 and metadata checksums", () => {
+  const metadata = { socialMeta, scriptTitle: "Reviewed title" };
   const asset = {
     approved_at: "2026-12-13T00:00:00.000Z",
     sha256: "a".repeat(64),
     approved_sha256: "a".repeat(64),
-    metadata: { socialMeta, scriptTitle: "Reviewed title" }
+    metadata,
+    approved_metadata_sha256: createHash("sha256").update(JSON.stringify(metadata)).digest("hex")
   };
-  asset.approved_metadata_sha256 = createHash("sha256").update(JSON.stringify(asset.metadata)).digest("hex");
   assert.equal(approvalMatchesAsset(asset), true);
   assert.equal(approvalMatchesAsset({ ...asset, sha256: "b".repeat(64) }), false);
-  assert.equal(approvalMatchesAsset({ ...asset, metadata: { ...asset.metadata, scriptTitle: "Changed after approval" } }), false);
+  assert.equal(approvalMatchesAsset({ ...asset, metadata: { ...metadata, scriptTitle: "Changed after approval" } }), false);
   assert.equal(approvalMatchesAsset({ ...asset, approved_at: null }), false);
 });
 
