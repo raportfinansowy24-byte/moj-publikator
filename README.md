@@ -15,14 +15,15 @@ Existing `/v1` routes require `x-agent-api-key`.
 ## Shorts publisher endpoints
 
 - `GET /v1/shorts/status` — authenticated configuration-presence check; secret values are never returned.
-- `POST /v1/shorts/sync` — manually checks completed jobs in the existing generator database, matches existing social metadata, downloads the finished MP4, validates it and sends it for Telegram approval when configured.
+- `POST /v1/shorts/sync` — manually checks completed jobs in the existing generator database, matches existing social metadata, downloads and validates the finished MP4, optionally archives it to Google Drive when explicitly enabled, then sends it for Telegram approval when configured.
 - `POST /v1/telegram/webhook` — Telegram approve/reject callback.
 - `GET /v1/telegram/status` — read-only bot and webhook status.
 - `POST /v1/telegram/register` — explicitly registers the webhook when called; it is not called automatically.
 - `GET /v1/postiz/status` — read-only Postiz connection and integration check; no post or upload is created.
 - `POST /v1/shorts/:id/request-approval` — retry Telegram delivery for an asset still in `received` state.
 - `POST /v1/shorts/:id/publish` — explicit server-to-server publish action; only approved assets pass, and both publication safety switches must be enabled.
-- `POST /v1/shorts/:id/retry-publication` — one manual retry only after a confirmed pre-post failure; the integration set must be unchanged and no Postiz post ID may exist.
+- `POST /v1/shorts/:id/retry-publication` — legacy Postiz-only retry route; native provider replacement remains pending.
+- `POST /v1/shorts/:id/retry-archive` — authenticated retry for a failed Google Drive archive; maximum three attempts, with stored MP4 checksum revalidated before upload.
 
 There is no scheduler or background polling loop. `/v1/shorts/sync` is manual until scheduling is separately approved.
 
@@ -39,7 +40,7 @@ For a matched job, the publisher verifies `GET /api/assembly/job/:jobId`, then d
 
 ## Google Drive archive adapter
 
-The server-side adapter in `src/googleDrive.ts` archives the original MP4 and a JSON sidecar containing the existing metadata. It uses a dedicated Google OAuth refresh token and a configured Drive folder; AI Studio's connected Drive session is not implicitly shared with Railway. Configure `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID` as Railway server variables. The adapter checks `appProperties.rf24JobId` separately for the MP4 and metadata sidecar, records a SHA-256 checksum in the MP4 and sidecar metadata, rejects ambiguous duplicates or checksum conflicts, and repairs an interrupted upload by creating a missing sidecar on retry. It is not automatically invoked until the publisher's destination status schema and approval policy are wired in a follow-up change.
+The server-side adapter in `src/googleDrive.ts` archives the original MP4 and a JSON sidecar containing the existing metadata. It uses a dedicated Google OAuth refresh token and a configured Drive folder; AI Studio's connected Drive session is not implicitly shared with Railway. Configure `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN` and `GOOGLE_DRIVE_FOLDER_ID` as Railway server variables. The adapter checks `appProperties.rf24JobId` separately for the MP4 and metadata sidecar, records a SHA-256 checksum in the MP4 and sidecar metadata, rejects ambiguous duplicates or checksum conflicts, and repairs an interrupted upload by creating a missing sidecar on retry. It is invoked during asset intake only when `GOOGLE_DRIVE_ARCHIVE_ENABLED=true`; the default is false. Per-asset status, attempt count, Drive file IDs, folder ID and checksum are recorded in `shorts_archives`. Archive failure does not block Telegram approval. Failed archives can be retried through the authenticated retry endpoint, up to three total attempts. The required migration is review-only and must be applied before enabling the feature.
 
 ## Security and publication controls
 
@@ -57,7 +58,7 @@ Review `supabase/migrations/20261212010000_create_shorts_publisher.sql`. It adds
 
 ## Environment
 
-See `.env.example`. Required server-side credentials include the publisher Supabase service role, generator Supabase service role, API key, Telegram bot credentials and Postiz credentials. Never expose them in frontend code.
+See `.env.example`. Required server-side credentials include the publisher Supabase service role, generator Supabase service role, API key and Telegram bot credentials. Google Drive OAuth credentials are required only when archive is enabled. Legacy Postiz credentials remain temporarily for the current publisher implementation and will be removed after native adapters are verified. Never expose them in frontend code.
 
 ## Checks
 
