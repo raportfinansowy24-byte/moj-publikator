@@ -579,6 +579,8 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       publisher_supabase_configured: Boolean(env("SUPABASE_URL") && env("SUPABASE_SERVICE_ROLE_KEY")),
       generator_supabase_configured: Boolean(env("GENERATOR_SUPABASE_SERVICE_ROLE_KEY")),
       telegram_configured: Boolean(env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID") && env("TELEGRAM_APPROVER_USER_ID") && env("TELEGRAM_WEBHOOK_SECRET")),
+      google_drive_archive_enabled: env("GOOGLE_DRIVE_ARCHIVE_ENABLED") === "true",
+      google_drive_configured: Boolean(env("GOOGLE_DRIVE_CLIENT_ID") && env("GOOGLE_DRIVE_CLIENT_SECRET") && env("GOOGLE_DRIVE_REFRESH_TOKEN") && env("GOOGLE_DRIVE_FOLDER_ID")),
       postiz_configured: Boolean(env("POSTIZ_API_KEY") && env("POSTIZ_INTEGRATIONS")),
       postiz_auto_publish_configured: env("POSTIZ_AUTO_PUBLISH") === "true",
       publication_armed: env("SHORTS_PUBLICATION_ARMED") === "true",
