@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import testCase from "node:test";
 import { handleShortsRequest } from "../src/shortsPipeline.ts";
@@ -28,7 +29,6 @@ testCase("human approval is bound to the exact MP4 and metadata checksums", () =
     approved_sha256: "a".repeat(64),
     metadata: { socialMeta, scriptTitle: "Reviewed title" }
   };
-  const { createHash } = require("node:crypto");
   asset.approved_metadata_sha256 = createHash("sha256").update(JSON.stringify(asset.metadata)).digest("hex");
   assert.equal(approvalMatchesAsset(asset), true);
   assert.equal(approvalMatchesAsset({ ...asset, sha256: "b".repeat(64) }), false);
