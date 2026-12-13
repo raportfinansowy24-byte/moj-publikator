@@ -56,7 +56,7 @@ export async function archiveShortToGoogleDrive(input: {
   if (!input.filename.toLowerCase().endsWith(".mp4") || input.video.size < 1024) throw new Error("Invalid MP4 archive input");
 
   const token = await accessToken();
-  const q = "trashed = false and '" + escapeDriveQuery(folderId) + "' in parents and appProperties has { key='rf24JobId' and value='" + escapeDriveQuery(input.jobId) + "' }";
+  const q = "trashed = false and mimeType = 'video/mp4' and '" + escapeDriveQuery(folderId) + "' in parents and appProperties has { key='rf24JobId' and value='" + escapeDriveQuery(input.jobId) + "' }";
   const lookup = await fetch("https://www.googleapis.com/drive/v3/files?q=" + encodeURIComponent(q) + "&fields=files(id,name,webViewLink)&pageSize=1", {
     headers: { Authorization: "Bearer " + token },
     signal: AbortSignal.timeout(20_000)
