@@ -84,3 +84,8 @@ The helper performs private-only resumable uploads using the existing YouTube so
 ## Google Drive archive
 
 The publisher can archive the original imported MP4 and the exact existing metadata JSON sidecar to a configured Drive folder. The archive is disabled by default (`GOOGLE_DRIVE_ARCHIVE_ENABLED=false`). It records Drive file IDs and SHA-256 in `shorts_archives`, deduplicates by job ID and checksum, and allows at most three authenticated manual retries. Archive errors do not block Telegram approval. OAuth credentials remain server-side.
+
+
+## Per-platform consent
+
+Telegram content approval and platform publishing consent are separate decisions. After approving a Shorts asset, the authorized approver receives separate consent actions for YouTube (private), TikTok (private), and Instagram. Each consent is stored in `shorts_assets.platform_consents` with timestamp and Telegram user ID; it does not trigger publication. Native YouTube runtime requires its own platform consent in addition to the unchanged approval checks and both server-side safety switches. The `20261217010000_add_platform_consents.sql` migration is committed for review only and has not been applied.
