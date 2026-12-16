@@ -23,7 +23,7 @@ Publisher repository: https://github.com/raportfinansowy24-byte/moj-publikator
 Tracking issue: https://github.com/raportfinansowy24-byte/moj-publikator/issues/3  
 PR: https://github.com/raportfinansowy24-byte/moj-publikator/pull/4  
 Working branch: `feat/native-publishing-drive-archive`  
-Last recorded PR head: `a79c8703bf6727f9027273f466484a878ce30591`  
+Last recorded PR head: see live PR #4 HEAD SHA; update this handoff only after the next verified checkpoint.  
 PR state at last check: open Draft; do not merge until implementation and review are complete.
 
 ## Implemented on the PR branch (not yet production)
