@@ -1,6 +1,6 @@
+import { providerHttpError, providerJson, providerRequest, trustedUploadSessionUrl } from "./providerHttp.ts";
+
 const env = (key: string) => (process.env[key] || "").trim();
-const YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload";
-const YOUTUBE_UPLOAD_HOSTS = new Set(["www.googleapis.com", "youtube.googleapis.com"]);
 
 export type YouTubeSocialMeta = {
   title: string;
@@ -35,16 +35,13 @@ async function accessToken(): Promise<string> {
     refresh_token: credentials.refreshToken,
     grant_type: "refresh_token"
   });
-  const response = await fetch("https://oauth2.googleapis.com/token", {
+  const result = await providerJson<{ access_token?: string }>(fetch, "https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body,
-    signal: AbortSignal.timeout(20_000)
-  });
-  const result = await response.json() as { access_token?: string };
-  if (!response.ok || !result.access_token) {
-    throw new Error("YouTube OAuth refresh failed (" + response.status + ")");
-  }
+    operation: "idempotent"
+  }, 20_000);
+  if (!result.access_token) throw new Error("YouTube OAuth refresh response is invalid");
   return result.access_token;
 }
 
@@ -80,7 +77,7 @@ export async function startYouTubeResumableUpload(
   const url = new URL("https://www.googleapis.com/upload/youtube/v3/videos");
   url.searchParams.set("uploadType", "resumable");
   url.searchParams.set("part", "snippet,status");
-  const response = await fetch(url, {
+  const response = await providerRequest(fetch, url, {
     method: "POST",
     headers: {
       Authorization: "Bearer " + token,
@@ -89,16 +86,12 @@ export async function startYouTubeResumableUpload(
       "X-Upload-Content-Type": "video/mp4"
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000)
-  });
-  if (!response.ok) throw new Error("YouTube resumable session initialization failed (" + response.status + ")");
+    operation: "publish"
+  }, 20_000);
+  if (!response.ok) throw providerHttpError(response.status, "publish");
   const location = response.headers.get("location");
   if (!location) throw new Error("YouTube did not return a resumable session URI");
-  const session = new URL(location);
-  if (session.protocol !== "https:" || !YOUTUBE_UPLOAD_HOSTS.has(session.hostname)
-    || !session.pathname.startsWith("/upload/youtube/v3/videos")) {
-    throw new Error("YouTube returned an untrusted resumable session URI");
-  }
+  const sessionUri = trustedUploadSessionUrl("youtube", location);
   return { sessionUri: session.toString(), privacyStatus: "private" };
 }
 
@@ -107,15 +100,11 @@ export async function uploadYouTubeResumableVideo(
   video: Blob
 ): Promise<YouTubeUploadResult> {
   validateVideo(video);
-  const session = new URL(sessionUri);
-  if (session.protocol !== "https:" || !YOUTUBE_UPLOAD_HOSTS.has(session.hostname)
-    || !session.pathname.startsWith("/upload/youtube/v3/videos")) {
-    throw new Error("Untrusted YouTube resumable session URI");
-  }
+  const trustedSessionUri = trustedUploadSessionUrl("youtube", sessionUri);
   const token = await accessToken();
   let response: Response;
   try {
-    response = await fetch(session, {
+    response = await fetch(trustedSessionUri, {
       method: "PUT",
       headers: { Authorization: "Bearer " + token, "Content-Type": "video/mp4" },
       body: video,
