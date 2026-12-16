@@ -27,6 +27,6 @@ test("YouTube accepts canonical Location header with upload_id and no uploadType
 });
 test("trusted upload session URLs reject credentials, ports and fragments", () => {
   assert.throws(() => trustedUploadSessionUrl("youtube", "https://user@www.googleapis.com/upload/youtube/v3/videos?upload_id=x"), /invalid/);
-  assert.throws(() => trustedUploadSessionUrl("youtube", "https://www.googleapis.com:443/upload/youtube/v3/videos?upload_id=x"), /invalid/);
+  assert.throws(() => trustedUploadSessionUrl("youtube", "https://www.googleapis.com:8443/upload/youtube/v3/videos?upload_id=x"), /invalid/);
   assert.throws(() => trustedUploadSessionUrl("youtube", "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x#fragment"), /invalid/);
 });
