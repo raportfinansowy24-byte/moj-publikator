@@ -27,13 +27,13 @@ Official references:
 ## TikTok
 
 Use Content Posting API Direct Post:
-1. Query creator info before presenting or applying creator-specific settings.
-2. Require the app's approved `video.publish` scope and the user's authorization.
+1. Query creator info immediately before each Direct Post; use the returned privacy options and interaction capabilities to construct the approval/consent screen.
+2. Require the app's approved `video.publish` scope, the user's authorization, and an explicit per-post user consent before initializing the post.
 3. Initialize `/v2/post/publish/video/init/` using the existing TikTok caption and supported privacy settings.
 4. For `FILE_UPLOAD`, transfer the MP4 to the returned upload URL using the required byte range headers; persist `publish_id` and upload state.
 5. Poll `/v2/post/publish/status/fetch/` to resolve processing and final post identifiers.
 
-Unaudited clients are restricted to private viewing. Do not claim public publishing is enabled until TikTok app audit and scope approval are confirmed. Respect creator privacy options; never hardcode public visibility.
+Unaudited clients are restricted to private viewing. Do not claim public publishing is enabled until TikTok app audit and scope approval are confirmed. Respect creator privacy options; never hardcode public visibility. The Direct Post init endpoint is rate-limited per user access token (6 requests/minute); status polling has a separate limit (30 requests/minute).
 
 Official references:
 - https://developers.tiktok.com/docs/en/content-posting-api-get-started
@@ -47,10 +47,10 @@ Use Instagram Graph API for an eligible professional account (Business or Creato
 1. Create a media container with `media_type=REELS`, a publicly accessible video URL, and the existing Instagram caption.
 2. Persist the returned container ID.
 3. Check container `status_code`; only proceed when it is `FINISHED`.
-4. Call `media_publish` once and persist the returned Instagram media ID.
+4. Call `media_publish` once, only after `FINISHED`, and persist the returned Instagram media ID.
 5. If the publish response is ambiguous, reconcile container/media state before any retry.
 
-The media URL must be temporarily reachable by Meta. Prefer a short-lived, narrowly scoped signed URL; never expose storage credentials. Do not treat a container ID as proof of publication.
+The media URL must be temporarily reachable by Meta. Prefer a short-lived, narrowly scoped signed URL; never expose storage credentials. Confirm the target is an eligible Instagram professional account and that the configured login flow has the corresponding content-publishing permission. Do not treat a container ID as proof of publication.
 
 Official reference:
 - https://www.postman.com/meta/instagram/documentation/6yqw8pt/instagram-api
