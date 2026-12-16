@@ -800,5 +800,31 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       return json({ ok: true, status: result.status, reason });
     } catch (error) { return json({ error: safeError(error) }, 502); }
   }
+  const archiveRetryMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/retry-archive$/.exec(url.pathname);
+  if (request.method === "POST" && archiveRetryMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (env("GOOGLE_DRIVE_ARCHIVE_ENABLED") !== "true") return json({ error: "Google Drive archive is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(archiveRetryMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    if (!asset || !asset.sha256 || !asset.storage_path) return json({ error: "Imported asset is unavailable for archive retry" }, 404);
+    const archiveRows = await publisherDb("shorts_archives?select=status,attempt_count,checksum_sha256&asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive&limit=1");
+    const archive = archiveRows?.[0];
+    if (!archive || archive.status !== "failed" || Number(archive.attempt_count) >= 3) {
+      return json({ error: "Archive retry is not eligible or the three-attempt limit was reached" }, 409);
+    }
+    if (archive.checksum_sha256 && archive.checksum_sha256 !== asset.sha256) {
+      return json({ error: "Archive checksum conflict requires manual reconciliation" }, 409);
+    }
+    try {
+      const file = await downloadFromStorage(asset.storage_path);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (digest !== asset.sha256 || !isMp4(bytes)) return json({ error: "Stored MP4 checksum or container validation failed" }, 409);
+      const result = await archiveImportedAsset(asset, bytes);
+      return json({ ok: result === "archived" || result === "already_archived", status: result });
+    } catch (error) {
+      return json({ error: safeError(error) }, 502);
+    }
+  }
   return null;
 }
