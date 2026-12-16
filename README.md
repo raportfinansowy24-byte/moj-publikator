@@ -72,3 +72,10 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 ## Native YouTube adapter
 
 The helper performs private-only resumable uploads using the existing YouTube social metadata. It persists a write-ahead idempotency record through injected persistence dependencies, encrypts resumable session URIs with AES-256-GCM, and refuses to replay an existing or ambiguous attempt. A separate status reconciliation request can query the resumable session without re-uploading media. The helper is not automatically enabled or scheduled; runtime integration and an explicit per-post approval path are required.
+
+
+## Native YouTube runtime endpoints
+
+- `POST /v1/shorts/:id/publish-youtube-native` requires the existing Telegram approval to match the exact MP4 and metadata checksums, server authentication, `NATIVE_YOUTUBE_AUTO_PUBLISH=true`, and `SHORTS_PUBLICATION_ARMED=true`. It always uploads as private.
+- `POST /v1/shorts/:id/reconcile-youtube-native` checks the existing resumable session without blindly re-uploading media. It is authenticated and limited to ten reconciliation checks.
+- Both endpoints require the provider-state Supabase migration to be applied in a separately reviewed environment and `PUBLICATION_SESSION_ENCRYPTION_KEY` to be configured server-side.

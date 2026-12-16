@@ -204,3 +204,30 @@ testCase("approval is bound to the exact approved media and metadata snapshot", 
   assert.equal(approvalMatchesAsset({ ...asset, metadata: { ...metadata, scriptTitle: "Changed after approval" } }), false);
   assert.equal(approvalMatchesAsset({ ...asset, approved_at: null }), false);
 });
+
+
+testCase("native YouTube publishing endpoint stays locked unless both independent switches are enabled", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-secret",
+    NATIVE_YOUTUBE_AUTO_PUBLISH: "true",
+    SHORTS_PUBLICATION_ARMED: "false",
+    SUPABASE_URL: null,
+    SUPABASE_SERVICE_ROLE_KEY: null
+  }, async () => {
+    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-youtube-native", {
+      method: "POST",
+      headers: { "x-agent-api-key": "test-agent-secret" }
+    });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 423);
+  });
+});
+
+
+testCase("native YouTube reconciliation endpoint requires server authentication", async () => {
+  await withEnv({ AGENT_API_KEY: "test-agent-secret" }, async () => {
+    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/reconcile-youtube-native", { method: "POST" });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 401);
+  });
+});
