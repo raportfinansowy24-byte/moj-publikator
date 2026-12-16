@@ -1,6 +1,5 @@
 import { archiveShortToGoogleDrive } from "./googleDrive.ts";
 import { publishApprovedYouTube } from "./nativeYouTubePublisher.ts";
-import { decryptPublicationSessionUri } from "./publicationSessionCrypto.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
