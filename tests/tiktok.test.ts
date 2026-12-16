@@ -82,3 +82,28 @@ test("TikTok Direct Post queries creator info and uploads sequential private chu
     else process.env.TIKTOK_ACCESS_TOKEN = previous;
   }
 });
+
+
+test("TikTok status lookup classifies completion and preserves provider post IDs", async () => {
+  const previous = process.env.TIKTOK_ACCESS_TOKEN;
+  process.env.TIKTOK_ACCESS_TOKEN = "test-token";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({
+    data: { status: "PUBLISH_COMPLETE", publicaly_available_post_id: ["123456789"], uploaded_bytes: 15728640 },
+    error: { code: "ok", message: "", log_id: "status-log" }
+  })) as typeof fetch;
+  try {
+    const { fetchTikTokPublishStatus } = await import("../src/tiktok.ts");
+    const result = await fetchTikTokPublishStatus("publish-123");
+    assert.deepEqual(result, {
+      status: "PUBLISH_COMPLETE",
+      failReason: null,
+      uploadedBytes: 15728640,
+      postIds: ["123456789"]
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) delete process.env.TIKTOK_ACCESS_TOKEN;
+    else process.env.TIKTOK_ACCESS_TOKEN = previous;
+  }
+});
