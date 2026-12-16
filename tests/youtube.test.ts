@@ -68,3 +68,39 @@ test("YouTube adapter fails closed without OAuth credentials", async () => {
   try { await assert.rejects(() => startYouTubeResumableUpload(metadata, video), /configuration is incomplete/); }
   finally { keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index]; }); }
 });
+
+
+test("YouTube reconciliation queries session status without resending video bytes", async () => {
+  await withEnv(async () => {
+    const originalFetch = globalThis.fetch;
+    let statusRequest: RequestInit | undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "test-token" });
+      statusRequest = init;
+      return new Response(null, { status: 308, headers: { range: "bytes=0-1023" } });
+    }) as typeof fetch;
+    try {
+      const { reconcileYouTubeResumableUpload } = await import("../src/youtube.ts");
+      const result = await reconcileYouTubeResumableUpload("https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test", 2048);
+      assert.deepEqual(result, { status: "incomplete", receivedBytes: 1024 });
+      assert.equal(statusRequest?.method, "PUT");
+      assert.equal(statusRequest?.body, undefined);
+      assert.equal(new Headers(statusRequest?.headers).get("Content-Range"), "bytes */2048");
+    } finally { globalThis.fetch = originalFetch; }
+  });
+});
+
+test("YouTube reconciliation only accepts a verified private completed video", async () => {
+  await withEnv(async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "test-token" });
+      return Response.json({ id: "private-video-id", status: { privacyStatus: "private" } }, { status: 201 });
+    }) as typeof fetch;
+    try {
+      const { reconcileYouTubeResumableUpload } = await import("../src/youtube.ts");
+      const result = await reconcileYouTubeResumableUpload("https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test", 2048);
+      assert.deepEqual(result, { status: "completed", videoId: "private-video-id", privacyStatus: "private" });
+    } finally { globalThis.fetch = originalFetch; }
+  });
+});
