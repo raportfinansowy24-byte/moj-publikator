@@ -99,3 +99,10 @@ The TikTok publisher creates a write-ahead idempotency record before the API cal
 ## Durable Instagram Reels publisher helper
 
 The Instagram publisher writes a durable idempotency record before creating a Reels container, stores the returned container ID before further provider operations, and only calls `media_publish` after a fresh status read confirms `FINISHED`. It requires the separate Telegram platform consent and a short-lived public HTTPS video URL on a server allowlisted host. It does not create another container for an existing ambiguous attempt. Runtime wiring and signed-URL creation remain separate work.
+
+
+## Native TikTok runtime endpoints
+
+- `POST /v1/shorts/:id/publish-tiktok-native` requires unchanged Telegram approval, separate platform consent bound to the configured creator username, server authentication, `NATIVE_TIKTOK_AUTO_PUBLISH=true`, and `SHORTS_PUBLICATION_ARMED=true`. It always uses `SELF_ONLY`.
+- `POST /v1/shorts/:id/reconcile-tiktok-native` performs one bounded status check and may resume only from the provider-reported uploaded byte offset. It never starts a second publish operation and is limited to ten manual reconciliation calls.
+- Both endpoints require the provider-state migration and server-side TikTok credentials. Account label shown in Telegram comes from `TIKTOK_CREATOR_USERNAME`.
