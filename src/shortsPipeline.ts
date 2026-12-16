@@ -182,7 +182,7 @@ function socialCaption(meta: SocialMeta, provider: string): string {
       : normalized === "instagram" || normalized === "instagramreels"
         ? meta.instagramReels
         : null;
-  if (!channel) throw new Error("No existing social metadata for Postiz provider " + provider);
+  if (!channel) throw new Error("No existing social metadata for provider " + provider);
   return [channel.caption, channel.hashtags.join(" ")].filter(Boolean).join("\n\n");
 }
 
