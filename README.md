@@ -19,10 +19,7 @@ Existing `/v1` routes require `x-agent-api-key`.
 - `POST /v1/telegram/webhook` — Telegram approve/reject callback.
 - `GET /v1/telegram/status` — read-only bot and webhook status.
 - `POST /v1/telegram/register` — explicitly registers the webhook when called; it is not called automatically.
-- `GET /v1/postiz/status` — read-only Postiz connection and integration check; no post or upload is created.
 - `POST /v1/shorts/:id/request-approval` — retry Telegram delivery for an asset still in `received` state.
-- `POST /v1/shorts/:id/publish` — explicit server-to-server publish action; only approved assets pass, and both publication safety switches must be enabled.
-- `POST /v1/shorts/:id/retry-publication` — one manual retry only after a confirmed pre-post failure; the integration set must be unchanged and no Postiz post ID may exist.
 
 There is no scheduler or background polling loop. `/v1/shorts/sync` is manual until scheduling is separately approved.
 
@@ -42,9 +39,7 @@ For a matched job, the publisher verifies `GET /api/assembly/job/:jobId`, then d
 - The generator database credential is held only in `GENERATOR_SUPABASE_SERVICE_ROLE_KEY`. The code uses it only for read requests to the generator's Supabase REST API.
 - Publisher state and video files use the existing Social Listening Supabase project and a private `rf24-shorts` Storage bucket.
 - Telegram webhook requires `TELEGRAM_WEBHOOK_SECRET`; approval is bound to both `TELEGRAM_CHAT_ID` and `TELEGRAM_APPROVER_USER_ID`.
-- Postiz publishing requires both `POSTIZ_AUTO_PUBLISH=true` and `SHORTS_PUBLICATION_ARMED=true`. Both default to false.
-- Telegram approval only records `approved`; it never publishes automatically. A separate explicit `POST /v1/shorts/:id/publish` call is required, and both switches must be on. A test approval click alone therefore cannot create a public post.
-- A Postiz post-creation request with an uncertain result is marked `needs_reconciliation`; it is never retried automatically. One manual retry is allowed only for a confirmed failure before post creation, with an unchanged integration set and a hard limit of two attempts total.
+- Telegram approval and per-platform consent are separate decisions. Consent never triggers publication. Each native platform requires its own authenticated endpoint call and two safety switches, both false by default.
 - No secrets are committed or returned by status endpoints.
 
 ## Database migration
@@ -53,7 +48,6 @@ Review `supabase/migrations/20261212010000_create_shorts_publisher.sql`. It adds
 
 ## Environment
 
-See `.env.example`. Required server-side credentials include the publisher Supabase service role, generator Supabase service role, API key, Telegram bot credentials and Postiz credentials. Never expose them in frontend code.
 
 ## Checks
 
@@ -64,14 +58,12 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 
 ## Native TikTok and Instagram adapters
 
-- TikTok Direct Post helper fetches creator info before each post, requires explicit per-post consent, restricts privacy to `SELF_ONLY`, uploads chunks sequentially, and exposes a bounded status read.
-- Instagram Reels helper requires explicit per-post consent, an HTTPS video URL on a server allowlisted host, and a separate publish operation only after container status `FINISHED`.
-- Both adapters are helper-only. They are not wired into the RF24 runtime or scheduler; production use requires durable state integration and a user-facing consent flow.
+- TikTok and Instagram have consent-gated native runtime endpoints with durable provider state and bounded reconciliation.
 
 
 ## Native YouTube adapter
 
-The helper performs private-only resumable uploads using the existing YouTube social metadata. It persists a write-ahead idempotency record through injected persistence dependencies, encrypts resumable session URIs with AES-256-GCM, and refuses to replay an existing or ambiguous attempt. A separate status reconciliation request can query the resumable session without re-uploading media. The helper is not automatically enabled or scheduled; runtime integration and an explicit per-post approval path are required.
+The native runtime performs private-only resumable uploads using the existing YouTube social metadata. It persists a write-ahead idempotency record, encrypts resumable session URIs with AES-256-GCM, and refuses to replay an existing or ambiguous attempt.
 
 
 ## Native YouTube runtime endpoints
