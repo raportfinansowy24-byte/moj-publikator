@@ -144,3 +144,36 @@ export async function startTikTokPrivateDirectPost(
   }
   return { status: "uploaded", publishId: initialized.publish_id };
 }
+
+
+export type TikTokPublishStatus = {
+  status: "PROCESSING_UPLOAD" | "PROCESSING_DOWNLOAD" | "SEND_TO_USER_INBOX" | "PUBLISH_COMPLETE" | "FAILED";
+  failReason: string | null;
+  uploadedBytes: number | null;
+  postIds: string[];
+};
+
+/** Single bounded status read; callers enforce a persisted polling budget and cadence. */
+export async function fetchTikTokPublishStatus(publishId: string): Promise<TikTokPublishStatus> {
+  if (!publishId || publishId.length > 64) throw new Error("TikTok publish ID is invalid");
+  const body = await providerJson<TikTokEnvelope<{
+    status?: string;
+    fail_reason?: string;
+    uploaded_bytes?: number;
+    publicaly_available_post_id?: Array<string | number>;
+  }>>(fetch, API + "/post/publish/status/fetch/", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + accessToken(), "Content-Type": "application/json; charset=UTF-8" },
+    body: JSON.stringify({ publish_id: publishId }),
+    operation: "read"
+  });
+  const data = assertOk(body);
+  const statuses = ["PROCESSING_UPLOAD", "PROCESSING_DOWNLOAD", "SEND_TO_USER_INBOX", "PUBLISH_COMPLETE", "FAILED"];
+  if (!data.status || !statuses.includes(data.status)) throw new Error("TikTok returned an unsupported publish status");
+  return {
+    status: data.status as TikTokPublishStatus["status"],
+    failReason: data.fail_reason || null,
+    uploadedBytes: Number.isSafeInteger(data.uploaded_bytes) ? Number(data.uploaded_bytes) : null,
+    postIds: Array.isArray(data.publicaly_available_post_id) ? data.publicaly_available_post_id.map(String) : []
+  };
+}
