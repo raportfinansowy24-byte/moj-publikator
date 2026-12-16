@@ -5,6 +5,7 @@ import { publicationIdempotencyKey } from "./publicationIdentity.ts";
 import { reconcileYouTubeResumableUpload } from "./youtube.ts";
 import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
 import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
+import { publishApprovedInstagramReel } from "./nativeInstagramPublisher.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -402,6 +403,116 @@ async function publishApprovedAssetToNativeTikTok(asset: Row): Promise<Row> {
     publication_id: result.publicationId,
     provider_publish_id: "postId" in result ? result.postId : null,
     provider_upload_id: "publishId" in result ? result.publishId : null
+  });
+  return result;
+}
+
+function isNativeInstagramPublishingEnabled(): boolean {
+  return env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+}
+
+async function createInstagramSignedMediaUrl(asset: Row): Promise<string> {
+  const { url, key } = publisherDbConfig();
+  if (!asset.storage_path || !asset.sha256) throw new Error("Approved Instagram asset has no private storage object");
+  const safePath = String(asset.storage_path).split("/").map(encodeURIComponent).join("/");
+  const response = await fetch(url + "/storage/v1/object/sign/" + BUCKET + "/" + safePath, {
+    method: "POST",
+    headers: { apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify({ expiresIn: 3600 }),
+    signal: AbortSignal.timeout(20_000)
+  });
+  const body = await response.text();
+  if (!response.ok) throw new Error("Instagram signed media URL creation failed (" + response.status + ")");
+  const parsed = body ? JSON.parse(body) : {};
+  if (typeof parsed.signedURL !== "string" || !parsed.signedURL) throw new Error("Supabase did not return a signed media URL");
+  const signedUrl = parsed.signedURL.startsWith("https://")
+    ? parsed.signedURL
+    : url + "/storage/v1" + (parsed.signedURL.startsWith("/") ? parsed.signedURL : "/" + parsed.signedURL);
+  const signed = new URL(signedUrl);
+  const supabaseHost = new URL(url).hostname.toLowerCase();
+  const allowlist = env("INSTAGRAM_MEDIA_HOSTS").split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+  if (signed.protocol !== "https:" || signed.hostname.toLowerCase() !== supabaseHost || !allowlist.includes(supabaseHost) || signed.username || signed.password || signed.port || signed.hash) {
+    throw new Error("Instagram signed media URL does not satisfy the HTTPS host allowlist");
+  }
+  return signed.href;
+}
+
+async function publishApprovedAssetToNativeInstagram(asset: Row): Promise<Row> {
+  if (!isNativeInstagramPublishingEnabled()) throw new Error("Native Instagram publishing is disabled by configuration");
+  if (asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram")) {
+    throw new Error("Instagram requires an unchanged approved asset and separate platform consent");
+  }
+  const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
+  const integrationId = env("INSTAGRAM_INTEGRATION_ID") || env("INSTAGRAM_USER_ID");
+  if (!accountLabel || !integrationId || asset.platform_consents?.instagram?.account_label !== accountLabel) {
+    throw new Error("Instagram consent does not match the configured account");
+  }
+  const file = await downloadFromStorage(asset.storage_path);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== asset.sha256 || !isMp4(bytes)) throw new Error("Stored MP4 checksum or container validation failed");
+  const videoUrl = await createInstagramSignedMediaUrl(asset);
+  const meta = asset.metadata.socialMeta as SocialMeta;
+  const result = await publishApprovedInstagramReel({
+    assetId: asset.id,
+    integrationId,
+    videoUrl,
+    caption: socialCaption(meta, "instagram"),
+    approvalStillMatches: approvalMatchesAsset(asset),
+    platformConsentMatches: hasPlatformConsent(asset, "instagram")
+  }, {
+    async findByIdempotencyKey(key) {
+      const rows = await publisherDb("shorts_publications?select=id,status,idempotency_key,provider_container_id,provider_publish_id,provider_publish_started_at&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+      return rows?.[0] || null;
+    },
+    async createWriteAhead(input) {
+      const rows = await publisherDb("shorts_publications", {
+        method: "POST", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ asset_id: input.assetId, provider: "instagram", integration_id: input.integrationId, idempotency_key: input.idempotencyKey, status: "publishing", attempt_count: 1 })
+      });
+      if (!rows?.[0]) throw new Error("Instagram write-ahead publication row was not returned");
+      return rows[0];
+    },
+    async saveContainer(id, containerId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ provider_container_id: containerId, updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublishStarted(id, containerId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ provider_container_id: containerId, provider_publish_started_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublished(id, containerId, mediaId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "published", provider_container_id: containerId, provider_publish_id: mediaId, published_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markFailed(id, containerId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "failed", provider_container_id: containerId, last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    },
+    async markNeedsReconciliation(id, containerId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "needs_reconciliation", ...(containerId ? { provider_container_id: containerId } : {}), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    }
+  });
+  const nextStatus = result.status === "published" || result.status === "already_published" ? "published" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
+  await addEvent(asset.id, "native_instagram_" + result.status, "approved", nextStatus, {
+    publication_id: result.publicationId,
+    provider_container_id: result.containerId,
+    provider_media_id: "mediaId" in result ? result.mediaId : null
   });
   return result;
 }
