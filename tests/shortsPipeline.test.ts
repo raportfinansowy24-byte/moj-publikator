@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import testCase from "node:test";
+import { createHash } from "node:crypto";
 import { handleShortsRequest } from "../src/shortsPipeline.ts";
 import {
+  approvalMatchesAsset,
   buildPostizSettings,
   canRetryPublication,
   findPostizPostResult,
@@ -185,4 +187,20 @@ testCase("Telegram webhook rejects requests without its secret token", async () 
     const response = await handleShortsRequest(request, new URL(request.url));
     assert.equal(response?.status, 401);
   });
+});
+
+
+testCase("approval is bound to the exact approved media and metadata snapshot", () => {
+  const metadata = { socialMeta, scriptTitle: "Reviewed title" };
+  const asset = {
+    approved_at: "2026-12-16T00:00:00.000Z",
+    approved_sha256: "a".repeat(64),
+    sha256: "a".repeat(64),
+    approved_metadata_sha256: createHash("sha256").update(JSON.stringify(metadata)).digest("hex"),
+    metadata
+  };
+  assert.equal(approvalMatchesAsset(asset), true);
+  assert.equal(approvalMatchesAsset({ ...asset, sha256: "b".repeat(64) }), false);
+  assert.equal(approvalMatchesAsset({ ...asset, metadata: { ...metadata, scriptTitle: "Changed after approval" } }), false);
+  assert.equal(approvalMatchesAsset({ ...asset, approved_at: null }), false);
 });
