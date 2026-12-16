@@ -628,10 +628,12 @@ async function telegramWebhook(request: Request): Promise<Response> {
   const update = await request.json() as any;
   const callback = update?.callback_query;
   if (!callback?.id || !callback?.data) return json({ ok: true });
-  const match = /^rf24:(approve|reject):([0-9a-f-]{36})$/.exec(callback.data);
-  if (!match) return json({ ok: true });
-  const action = match[1];
-  const assetId = match[2];
+  const decisionMatch = /^rf24:(approve|reject):([0-9a-f-]{36})$/.exec(callback.data);
+  const consentMatch = /^rf24:consent:(youtube|tiktok|instagram):([0-9a-f-]{36})$/.exec(callback.data);
+  if (!decisionMatch && !consentMatch) return json({ ok: true });
+  const action = decisionMatch?.[1] || "consent";
+  const provider = consentMatch?.[1] || null;
+  const assetId = decisionMatch?.[2] || consentMatch?.[2] || "";
   const chatId = String(callback.message?.chat?.id || "");
   const senderId = String(callback.from?.id || "");
   if (!env("TELEGRAM_CHAT_ID") || chatId !== env("TELEGRAM_CHAT_ID") || !env("TELEGRAM_APPROVER_USER_ID") || senderId !== env("TELEGRAM_APPROVER_USER_ID")) {
@@ -640,6 +642,21 @@ async function telegramWebhook(request: Request): Promise<Response> {
   }
   const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(assetId) + "&limit=1");
   const asset = rows?.[0];
+  if (consentMatch) {
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !asset.platform_consents?.youtube?.consented_at) {
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw zaakceptuj niezmieniony materiał.", show_alert: true });
+      return json({ ok: true });
+    }
+    const now = new Date().toISOString();
+    const consents = { ...(asset.platform_consents || {}), [provider as string]: { consented_at: now, user_id: senderId, privacy_level: "private" } };
+    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(assetId), {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ platform_consents: consents, updated_at: now })
+    });
+    await addEvent(assetId, "platform_consent_" + provider, "approved", "approved", { platform: provider, privacy_level: "private", telegram_user_id: senderId }, String(callback.id));
+    await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Zgoda dla " + provider + " zapisana. Publikacja nadal wymaga osobnego uruchomienia." });
+    return json({ ok: true });
+  }
   if (!asset || asset.status !== "pending_approval") {
     await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Materiał został już obsłużony lub nie istnieje." });
     return json({ ok: true });
@@ -647,17 +664,21 @@ async function telegramWebhook(request: Request): Promise<Response> {
   const next = action === "approve" ? "approved" : "rejected";
   const updated = await publisherDb("shorts_assets?id=eq." + encodeURIComponent(assetId) + "&status=eq.pending_approval", {
     method: "PATCH", headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ status: next, ...(next === "approved" ? { approved_by: senderId, approved_at: new Date().toISOString(), approved_sha256: asset.sha256, approved_metadata_sha256: metadataSha256(asset.metadata) } : { rejected_by: senderId, rejected_at: new Date().toISOString(), approved_sha256: null, approved_metadata_sha256: null }), updated_at: new Date().toISOString() })
+    body: JSON.stringify({ status: next, platform_consents: {}, ...(next === "approved" ? { approved_by: senderId, approved_at: new Date().toISOString(), approved_sha256: asset.sha256, approved_metadata_sha256: metadataSha256(asset.metadata) } : { rejected_by: senderId, rejected_at: new Date().toISOString(), approved_sha256: null, approved_metadata_sha256: null }), updated_at: new Date().toISOString() })
   });
   if (!updated?.length) return json({ ok: true });
   await addEvent(assetId, "telegram_" + next, "pending_approval", next, { telegram_user_id: senderId }, String(callback.id));
   await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: next === "approved" ? "Akceptacja zapisana." : "Materiał odrzucony." });
   await telegram("editMessageCaption", {
     chat_id: chatId, message_id: Number(callback.message?.message_id),
-    caption: (next === "approved" ? "ZATWIERDZONO\n" : "ODRZUCONO\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\n\n" + (next === "approved" ? "Akceptacja zapisana. Publikacja zależy od dwóch przełączników bezpieczeństwa." : "Materiał nie zostanie opublikowany."),
-    reply_markup: { inline_keyboard: [] }
+    caption: (next === "approved" ? "ZATWIERDZONO\n" : "ODRZUCONO\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\n\n" + (next === "approved" ? "Akceptacja zapisana. Wybierz platformy, na które wyrażasz osobną zgodę. Publikacja nie uruchomi się automatycznie." : "Materiał nie zostanie opublikowany."),
+    reply_markup: next === "approved" ? { inline_keyboard: [
+      [{ text: "Zgoda YouTube (prywatnie)", callback_data: "rf24:consent:youtube:" + assetId }],
+      [{ text: "Zgoda TikTok (prywatnie)", callback_data: "rf24:consent:tiktok:" + assetId }],
+      [{ text: "Zgoda Instagram", callback_data: "rf24:consent:instagram:" + assetId }]
+    ] } : { inline_keyboard: [] }
   });
-  // Approval only records the decision. Public publishing requires a separate explicit /publish request.
+  // Approval and platform-specific consent are separate decisions. Neither triggers publishing.
   return json({ ok: true });
 }
 
