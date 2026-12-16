@@ -20,3 +20,13 @@ test("trusted provider session URLs reject untrusted hosts and protocols", () =>
   assert.throws(() => trustedUploadSessionUrl("youtube", "https://evil.example/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc"), /not trusted/);
   assert.throws(() => trustedUploadSessionUrl("tiktok", "http://open-upload.tiktokapis.com/upload/"), /invalid/);
 });
+
+test("YouTube accepts canonical Location header with upload_id and no uploadType query", () => {
+  const uri = "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=opaque";
+  assert.equal(trustedUploadSessionUrl("youtube", uri), uri);
+});
+test("trusted upload session URLs reject credentials, ports and fragments", () => {
+  assert.throws(() => trustedUploadSessionUrl("youtube", "https://user@www.googleapis.com/upload/youtube/v3/videos?upload_id=x"), /invalid/);
+  assert.throws(() => trustedUploadSessionUrl("youtube", "https://www.googleapis.com:443/upload/youtube/v3/videos?upload_id=x"), /invalid/);
+  assert.throws(() => trustedUploadSessionUrl("youtube", "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x#fragment"), /invalid/);
+});
