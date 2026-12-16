@@ -1,5 +1,8 @@
 import { archiveShortToGoogleDrive } from "./googleDrive.ts";
 import { publishApprovedYouTube } from "./nativeYouTubePublisher.ts";
+import { decryptPublicationSessionUri } from "./publicationSessionCrypto.ts";
+import { publicationIdempotencyKey } from "./publicationIdentity.ts";
+import { reconcileYouTubeResumableUpload } from "./youtube.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -789,6 +792,38 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     } catch (error) {
       return json({ error: safeError(error) }, 502);
     }
+  }
+
+  const nativeYoutubeReconcileMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/reconcile-youtube-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeYoutubeReconcileMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const rows = await publisherDb("shorts_assets?select=id,status,size_bytes,metadata,approved_at,approved_sha256,approved_metadata_sha256,sha256,storage_path&id=eq." + encodeURIComponent(nativeYoutubeReconcileMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    if (!asset || !approvalMatchesAsset(asset) || !asset.sha256 || !asset.storage_path) return json({ error: "Approved asset is unavailable or approval no longer matches" }, 409);
+    const integrationId = env("YOUTUBE_INTEGRATION_ID");
+    if (!integrationId) return json({ error: "YouTube integration ID is not configured" }, 503);
+    const key = publicationIdempotencyKey({ assetId: asset.id, provider: "youtube", integrationId });
+    const publicationRows = await publisherDb("shorts_publications?select=id,status,idempotency_key,upload_session_ciphertext,provider_publish_id,reconciliation_attempt_count&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+    const publication = publicationRows?.[0];
+    if (!publication) return json({ error: "No durable YouTube publication attempt exists" }, 404);
+    if (publication.status === "published" && publication.provider_publish_id) return json({ ok: true, status: "published", videoId: publication.provider_publish_id });
+    if (publication.status !== "needs_reconciliation" || !publication.upload_session_ciphertext) return json({ error: "Publication has no reconcilable encrypted upload session" }, 409);
+    const attempts = Number(publication.reconciliation_attempt_count || 0);
+    if (attempts >= 10) return json({ error: "Reconciliation limit reached; manual review required" }, 409);
+    try {
+      const sessionUri = decryptPublicationSessionUri(publication.upload_session_ciphertext, { assetId: asset.id, provider: "youtube", idempotencyKey: key });
+      const result = await reconcileYouTubeResumableUpload(sessionUri, Number(asset.size_bytes));
+      if (result.status === "completed") {
+        await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", provider_publish_id: result.videoId, published_at: new Date().toISOString(), reconciliation_attempt_count: attempts + 1, last_reconciled_at: new Date().toISOString(), updated_at: new Date().toISOString(), last_error: null }) });
+        await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", updated_at: new Date().toISOString() }) });
+        await addEvent(asset.id, "native_youtube_reconciled_published", "needs_reconciliation", "published", { publication_id: publication.id, provider_video_id: result.videoId });
+        return json({ ok: true, status: "published", videoId: result.videoId });
+      }
+      const reason = result.status === "incomplete" ? "YouTube upload remains incomplete; received bytes: " + String(result.receivedBytes) : result.reason;
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ reconciliation_attempt_count: attempts + 1, last_reconciled_at: new Date().toISOString(), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() }) });
+      await addEvent(asset.id, "native_youtube_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, result: result.status, received_bytes: result.status === "incomplete" ? result.receivedBytes : null });
+      return json({ ok: true, status: result.status, reason });
+    } catch (error) { return json({ error: safeError(error) }, 502); }
   }
   return null;
 }
