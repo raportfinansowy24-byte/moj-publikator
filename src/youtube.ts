@@ -161,7 +161,7 @@ export async function reconcileYouTubeResumableUpload(
   }
   if (response.status === 308) {
     const range = response.headers.get("range");
-    const match = range && /^bytes=0-(\\d+)$/.exec(range);
+    const match = range && /^bytes=0-(\d+)$/.exec(range);
     return { status: "incomplete", receivedBytes: match ? Number(match[1]) + 1 : 0 };
   }
   if (response.status === 200 || response.status === 201) {
