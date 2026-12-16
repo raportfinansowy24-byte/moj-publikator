@@ -17,6 +17,7 @@ export type TikTokPublicationRow = {
 export type NativeTikTokResult =
   | { status: "published"; publicationId: string; publishId: string; postId: string | null }
   | { status: "needs_reconciliation"; publicationId: string; publishId: string | null; reason: string }
+  | { status: "failed"; publicationId: string; publishId: string; reason: string }
   | { status: "already_published"; publicationId: string; publishId: string | null; postId: string | null };
 
 type Persistence = {
@@ -113,7 +114,7 @@ export async function publishApprovedTikTok(input: {
     if (status.status === "FAILED") {
       const reason = status.failReason || "TikTok reported a failed publish";
       await persistence.markFailed(row.id, publishId, reason);
-      return { status: "needs_reconciliation", publicationId: row.id, publishId, reason };
+      return { status: "failed", publicationId: row.id, publishId, reason };
     }
     const reason = "TikTok processing is not complete; current status: " + status.status;
     await persistence.markNeedsReconciliation(row.id, publishId, reason);
