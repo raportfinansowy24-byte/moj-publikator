@@ -125,3 +125,51 @@ export async function uploadYouTubeResumableVideo(
   }
   throw new Error("YouTube video upload failed (" + response.status + ")");
 }
+
+
+export type YouTubeUploadReconciliation =
+  | { status: "completed"; videoId: string; privacyStatus: "private" }
+  | { status: "incomplete"; receivedBytes: number | null }
+  | { status: "unknown"; reason: string };
+
+/**
+ * Queries a resumable session without retransmitting media bytes.
+ * A 308 response is authoritative evidence that the upload is incomplete.
+ */
+export async function reconcileYouTubeResumableUpload(
+  sessionUri: string,
+  totalBytes: number
+): Promise<YouTubeUploadReconciliation> {
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 1024 || totalBytes > 100 * 1024 * 1024) {
+    throw new Error("YouTube reconciliation media size is invalid");
+  }
+  const trustedSessionUri = trustedUploadSessionUrl("youtube", sessionUri);
+  const token = await accessToken();
+  let response: Response;
+  try {
+    response = await fetch(trustedSessionUri, {
+      method: "PUT",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Length": "0",
+        "Content-Range": "bytes */" + totalBytes
+      },
+      signal: AbortSignal.timeout(20_000)
+    });
+  } catch {
+    return { status: "unknown", reason: "YouTube resumable session status request failed; no upload was retried" };
+  }
+  if (response.status === 308) {
+    const range = response.headers.get("range");
+    const match = range && /^bytes=0-(\\d+)$/.exec(range);
+    return { status: "incomplete", receivedBytes: match ? Number(match[1]) + 1 : 0 };
+  }
+  if (response.status === 200 || response.status === 201) {
+    const result = await response.json() as { id?: string; status?: { privacyStatus?: string } };
+    if (result.id && result.status?.privacyStatus === "private") {
+      return { status: "completed", videoId: result.id, privacyStatus: "private" };
+    }
+    return { status: "unknown", reason: "YouTube returned a completion response without a verified private video ID" };
+  }
+  return { status: "unknown", reason: "YouTube session status returned HTTP " + response.status };
+}
