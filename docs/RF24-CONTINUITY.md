@@ -1,102 +1,96 @@
 # RF24 Shorts — durable project handoff
 
-Last updated: 2026-12-13 (UTC)
+Last updated: 2026-12-16 (UTC)
 
-This file is the continuity record for the RF24 Shorts publisher work. GitHub is the durable project record; ChatGPT conversation memory and external task pages are not substitutes for this file.
+GitHub is the durable project record. Re-verify live repository, CI and Railway state before acting.
 
 ## Goal and non-negotiable boundaries
 
-Build a separate intake, validation, approval, archive, and publishing system for finished Shorts promoting https://raport-finansowy24.pl.
+Build a separate intake, validation, approval, archive and publishing system for finished Shorts promoting https://raport-finansowy24.pl.
 
 - Do not modify or rebuild the Railway video generator.
-- Import finished MP4 files and their existing metadata; do not regenerate either.
-- Validate media, metadata, checksums, and duplicates.
-- Require explicit owner approval before any public publication.
-- Persist statuses, errors, provider IDs, and audit events.
-- Use idempotency, authenticated webhooks, bounded retries, and server-side secrets.
-- Do not enable schedules, production publishing, production migrations, or production deploys without separate explicit owner approval.
+- Import finished MP4 files and existing metadata; never regenerate either.
+- Validate media, metadata, checksums and duplicates.
+- Require explicit Telegram content approval and separate per-platform consent.
+- Persist statuses, errors, provider IDs and audit events.
+- Use idempotency, authenticated webhooks, bounded reconciliation and server-side secrets.
+- Do not apply Supabase migrations, enable schedules, or perform live public publishing without separate explicit owner approval.
 
-## Repositories and current GitHub work
+## Repository and merged work
 
 Publisher repository: https://github.com/raportfinansowy24-byte/moj-publikator
 
-Tracking issue: https://github.com/raportfinansowy24-byte/moj-publikator/issues/3  
-PR: https://github.com/raportfinansowy24-byte/moj-publikator/pull/4  
-Working branch: `feat/native-publishing-drive-archive`  
-Last recorded PR head: `c7a131264d806b0a87fd432daecb9bae7d529e1f`  
-PR state at last check: open Draft; do not merge until implementation and review are complete.
+The original integration PR #4 remains Draft as a historical workstream; implementation was split into small PRs.
 
-## Implemented on the PR branch (not yet production)
+Merged PRs:
+- #9 — bounded provider HTTP transport and trusted upload URL validation.
+- #10 — archive and provider-state schema, idempotency identity and AES-256-GCM session encryption.
+- #11 — helper-only TikTok and Instagram API adapters.
+- #13 — approval bound to exact MP4 and metadata checksums.
+- #14 — helper-only YouTube private-only resumable adapter.
+- #15 — native YouTube runtime publish and reconciliation endpoints.
+- #16 — optional Google Drive archive, deduplication and bounded retry.
+- #17 — separate Telegram consent per platform and configured account label.
+- #18 — durable TikTok publisher helper and encrypted upload session.
+- #20 — durable Instagram Reels helper and FINISHED-before-publish gate.
+- #21 — native TikTok and Instagram runtime endpoints, Supabase signed media URL and reconciliation.
+- #22 — removed legacy Postiz publisher code, endpoints, tests, docs and environment variables.
 
-- Server-side Google Drive adapter using OAuth refresh token and Drive v3.
-- Optional Drive archive flow, disabled by default via `GOOGLE_DRIVE_ARCHIVE_ENABLED=false`.
-- Archive deduplication by job identity/checksum, stored Drive file IDs, bounded retry (maximum three attempts), and persisted status/error information.
-- Authenticated manual archive retry endpoint with MP4 signature and SHA-256 verification.
-- Approval bound to exact media and metadata checksums; publication gate rejects changed assets/metadata after approval.
-- Tests for approval checksum binding.
-- Native publishing contract and orchestrator workflow contract documentation.
+## Current implementation
 
-Earlier CI was green for code commit `8219f999ab42a1c00362672f2f07768191710264`. The later README-only commit `c7a131264d806b0a87fd432daecb9bae7d529e1f` still requires an explicit CI status check.
+- Intake: finished MP4 and exact existing social metadata; validation and duplicate checks.
+- Approval: Telegram approval stores SHA-256 for MP4 and metadata; edits after approval invalidate the gate.
+- Platform consent: separate Telegram consent for YouTube, TikTok and Instagram, tied to the same approver and configured account label.
+- YouTube: private-only resumable upload, durable idempotency row, encrypted session URI, manual reconciliation endpoint.
+- TikTok: creator-info query, explicit consent, SELF_ONLY Direct Post, chunk upload, encrypted upload URL, status check and bounded manual resume from provider-confirmed offset.
+- Instagram: private Supabase MP4 exposed to Meta only through a one-hour signed URL; durable container ID; media_publish only after FINISHED and a persisted pre-publish marker.
+- Google Drive: archives original MP4 and existing JSON metadata sidecar; deduplicates by identity/checksum; disabled by default; max three manual retries.
+- Postiz: removed from application code. Two obsolete Railway variables (POSTIZ_API_URL, POSTIZ_AUTO_PUBLISH) were still present at last read, but no longer referenced by the application.
+- All native publishing flags default to false. No schedule or automated publishing is enabled.
 
-## Not implemented / release blockers
+## Outstanding release blockers
 
-- Native YouTube, TikTok, and Instagram publishing adapters are not complete.
-- Manus API task bridge/orchestrator is not implemented or verified.
-- Postiz implementation still exists in the codebase; replacement is incomplete.
-- Publisher Supabase migration `20261212010000_create_shorts_publisher.sql` and archive migration `20261213010000_create_shorts_archives.sql` were not applied at last verification.
-- Publisher tables `shorts_assets`, `shorts_events`, `shorts_publications` and bucket `rf24-shorts` were absent at last verification.
-- Generator Supabase had 11 completed jobs and 4 failed; 20 of 63 pipeline runs had valid `plan.socialMeta`. No verified production transfer to publisher.
-- Generator export endpoints `GET /api/assembly/job/:jobId` and `GET /api/assembly/files/:jobId/:filename` appeared unauthenticated. This is a security blocker. Do not activate production sync and do not modify generator without separate explicit approval.
-- No production schedule or public publishing is authorized.
+1. Supabase migrations are committed but unapplied. They include archive ledger, provider publication state, per-platform consent and Instagram publish-start marker. Publisher tables/bucket were absent at last database verification; re-check before any migration.
+2. No verified end-to-end transfer from generator to publisher. All 11 previously observed completed jobs matched one existing metadata record, but production transfer has not been verified.
+3. Generator export endpoints GET /api/assembly/job/:jobId and GET /api/assembly/files/:jobId/:filename previously appeared to lack auth middleware. This remains a security blocker for production sync. Do not modify generator without separate explicit approval.
+4. Provider tests are mock-based. Real OAuth/account scopes and private test posts still require controlled verification and separate approval.
+5. Manus general coding task API bridge is not available in the current connector catalogue; do not claim Manus is executing code.
+6. Full E2E tests, monitoring/alerts and production database validation remain to be completed.
 
-## Railway context (last verified 2026-12-13)
+## Railway context
 
 Publisher service:
-- Project: Bankier Stock Studio (`af6ea28f-d6bb-4dac-b382-44f89d79602d`)
-- Environment: production (`6cda09b2-a743-43dd-9eeb-6f8e6283c0c5`)
-- Service: moj publikator (`973c31d9-cf74-44de-90d1-c2a6581424e3`)
-- Repo: `raportfinansowy24-byte/moj-publikator`, branch `main`
-- Domain: `moj-publikator-production.up.railway.app`
-- Last known deployment: `ddfa7cb1-c589-4993-b92f-ddb419c34c33`, SUCCESS
+- Project: Bankier Stock Studio (af6ea28f-d6bb-4dac-b382-44f89d79602d)
+- Environment: production (6cda09b2-a743-43dd-9eeb-6f8e6283c0c5)
+- Service: moj publikator (973c31d9-cf74-44de-90d1-c2a6581424e3)
+- Repo: raportfinansowy24-byte/moj-publikator, branch main
+- Domain: moj-publikator-production.up.railway.app
+- Latest deployment after PR #22 was observed in DEPLOYING state; recheck current status.
 - No publisher volume.
-- Variable names previously observed: `GENERATOR_BASE_URL`, `GENERATOR_METADATA_MATCH_WINDOW_MS`, `GENERATOR_SUPABASE_URL`, `POSTIZ_API_URL`, `POSTIZ_AUTO_PUBLISH`, `SHORTS_PUBLICATION_ARMED`, `SHORTS_STORAGE_BUCKET`, `SUPABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`. Values are intentionally not recorded here.
+- Obsolete variable names still observed: POSTIZ_API_URL, POSTIZ_AUTO_PUBLISH; no values are stored here.
 
-Generator service (read-only boundary):
+Generator service (strict read-only boundary):
 - Project: Bankier Stock Studio
-- Service: Remix-Bankier-Flow-Studio-do-Pixabay (`c1c68eac-5c4d-4559-9817-9c2c4bd386ea`)
-- Repo: `raportfinansowy24-byte/Remix-Bankier-Flow-Studio-do-Pixabay`, branch `main`
-- Last known deployment: `c16818e7-d671-449b-befd-2c2fb0d98210`, SUCCESS
-- Volume: `/app/data`, `bankier-flow-video-data`, 500 MB.
-- **Do not edit this service or its repository as part of publisher work.**
+- Service: Remix-Bankier-Flow-Studio-do-Pixabay (c1c68eac-5c4d-4559-9817-9c2c4bd386ea)
+- Repo: raportfinansowy24-byte/Remix-Bankier-Flow-Studio-do-Pixabay, branch main
+- Last known deployment: c16818e7-d671-449b-befd-2c2fb0d98210, SUCCESS
+- Volume: /app/data, bankier-flow-video-data, 500 MB.
+- Never edit this service or its repository as part of publisher work.
 
-## Manus integration verification task
+## Operating model
 
-A Manus task was created using the connected account `Railway Bankier Flow Studio`:
-- Task ID: `cjJXYYDxN9BTSirsMdRaK2`
-- URL: https://manus.im/app/cjJXYYDxN9BTSirsMdRaK2
-- Purpose: verify Manus API/task capabilities, GitHub repository permissions, branch/commit/PR ability, and callback/webhook options.
-- Last observed status: RUNNING (2026-12-13).
-- The available ChatGPT Manus connector currently exposes slide, website, mobile-app, video, and research task starters. No general coding task create/send-message/status API was visible in the tool catalogue. This does not prove the Manus account lacks those capabilities; await the task's findings and verify actual permissions.
-
-## Architecture / operating model
-
-The intended collaboration model is:
-1. ChatGPT: analysis, task specification, acceptance criteria, review of diffs/logs/test evidence.
-2. Manus: implementation executor, once coding/API access is verified.
-3. Deterministic orchestrator: task registry, artifact store, Git adapter, Manus adapter, policy gate, audit log, idempotent webhook intake.
-
-Git is the source of truth. Use isolated branches and PRs. Verify actual commits, CI, tests, and artifacts; a Manus success message alone is not evidence. Keep owner approval gates for architecture changes, destructive actions, production deploys/migrations, schedules, paid services, and public publishing.
+Git is the source of truth. Use isolated branches and small PRs. Verify actual commits, CI, tests and artifacts. Keep owner approval gates for destructive actions, production deploys/migrations, schedules, paid services and public publishing.
 
 ## Next actions
 
-1. Check Manus task result and verify its claims against actual GitHub/Manus permissions.
-2. Recheck PR #4 HEAD and CI, review current diff and update stale PR description.
-3. Complete native platform adapters and secure intake design without touching generator.
-4. Resolve generator export authentication via a separately approved generator change or a verified compensating control.
-5. Review and test migrations; do not apply to production without explicit approval.
-6. Run end-to-end tests in a safe isolated environment.
-7. Keep PR Draft until all implementation gaps and CI checks are closed.
+1. Finish full E2E tests against an isolated Supabase project and mocked provider APIs.
+2. Verify Railway deployment health and remove obsolete Postiz variables only if Railway offers a safe deletion path without unintended redeploy.
+3. Validate all migrations against an isolated database; do not apply to production without explicit approval.
+4. Verify generator export authentication or obtain separate approval for a compensating security change.
+5. Verify provider OAuth scopes and account eligibility, then run controlled private-only tests only after explicit approval.
+6. Add monitoring and failure alerts.
+7. Keep schedules and automatic publishing disabled.
 
 ## Recovery rule
 
-If the conversation is lost, resume from this file, issue #3, PR #4, and the linked Manus task. Re-verify live repository/CI/Railway state before acting because the status snapshot above can become stale. Never store API keys, OAuth tokens, refresh tokens, passwords, or other secrets in this file, Git commits, issues, or chat.
+Resume from this file and the repository. Never store API keys, OAuth tokens, refresh tokens, passwords or other secrets in this file, Git commits, issues or chat.
