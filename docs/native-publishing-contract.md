@@ -1,6 +1,6 @@
 # Native social publishing contract
 
-This document defines the provider boundary for replacing Postiz. It is an implementation contract, not authorization to publish. All live publishing remains disabled until credentials, scopes, account eligibility and explicit operator approval are verified.
+This document defines the native provider boundary for RF24. The legacy Postiz runtime has been removed. It is an implementation contract, not authorization to publish. All live publishing remains disabled until credentials, scopes, account eligibility and explicit operator approval are verified.
 
 ## Shared invariants
 
