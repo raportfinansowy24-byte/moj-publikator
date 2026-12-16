@@ -1,4 +1,6 @@
 import { archiveShortToGoogleDrive } from "./googleDrive.ts";
+import { publishApprovedYouTube } from "./nativeYouTubePublisher.ts";
+import { decryptPublicationSessionUri } from "./publicationSessionCrypto.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -360,6 +362,77 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
   }
 }
 
+
+function isNativeYouTubePublishingEnabled(): boolean {
+  return env("NATIVE_YOUTUBE_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+}
+
+async function publishApprovedAssetToNativeYouTube(asset: Row): Promise<Row> {
+  if (!isNativeYouTubePublishingEnabled()) throw new Error("Native YouTube publishing is disabled by configuration");
+  if (asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+    throw new Error("Asset approval is missing or no longer matches the current MP4 and metadata");
+  }
+  const integrationId = env("YOUTUBE_INTEGRATION_ID");
+  if (!integrationId) throw new Error("YouTube integration ID is not configured");
+  const file = await downloadFromStorage(asset.storage_path);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== asset.sha256 || !isMp4(bytes)) throw new Error("Stored MP4 checksum or container validation failed");
+  const meta = asset.metadata.socialMeta as SocialMeta;
+  const result = await publishApprovedYouTube({
+    assetId: asset.id,
+    integrationId,
+    metadata: meta.youtubeShorts,
+    video: new Blob([bytes], { type: "video/mp4" }),
+    approvalStillMatches: approvalMatchesAsset(asset)
+  }, {
+    async findByIdempotencyKey(key) {
+      const rows = await publisherDb("shorts_publications?select=id,status,idempotency_key,upload_session_ciphertext,provider_publish_id&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+      return rows?.[0] || null;
+    },
+    async createWriteAhead(input) {
+      const rows = await publisherDb("shorts_publications", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          asset_id: input.assetId, provider: "youtube", integration_id: input.integrationId,
+          idempotency_key: input.idempotencyKey, status: "publishing", attempt_count: 1
+        })
+      });
+      if (!rows?.[0]) throw new Error("YouTube write-ahead publication row was not returned");
+      return rows[0];
+    },
+    async saveEncryptedSession(id, ciphertext) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ upload_session_ciphertext: ciphertext, updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublished(id, videoId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "published", provider_publish_id: videoId, published_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markNeedsReconciliation(id, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "needs_reconciliation", last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    }
+  });
+  const nextStatus = result.status === "published" || result.status === "already_published" ? "published" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
+  await addEvent(asset.id, "native_youtube_" + result.status, "approved", nextStatus, {
+    publication_id: result.publicationId,
+    provider_video_id: "videoId" in result ? result.videoId : null
+  });
+  return result;
+}
+
 async function archiveImportedAsset(asset: Row, videoBytes: Uint8Array): Promise<"archived" | "disabled" | "already_archived" | "failed"> {
   if (env("GOOGLE_DRIVE_ARCHIVE_ENABLED") !== "true") return "disabled";
   const existing = await publisherDb("shorts_archives?select=id,status,attempt_count,checksum_sha256&asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive&limit=1");
@@ -700,6 +773,23 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       await addEvent(asset.id, "approval_requested", "received", "pending_approval", { telegram_message_id: sent.messageId });
       return json({ ok: true, status: "pending_approval" });
     } catch (error) { return json({ error: "Telegram approval delivery failed" }, 502); }
+  }
+
+  const nativeYoutubeMatch = /^\\/v1\\/shorts\\/([0-9a-f-]{36})\\/publish-youtube-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeYoutubeMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeYouTubePublishingEnabled()) return json({ error: "Native YouTube publishing is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeYoutubeMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+      return json({ error: "Asset approval is missing or no longer matches the current MP4 and metadata" }, 409);
+    }
+    try {
+      const result = await publishApprovedAssetToNativeYouTube(asset);
+      return json({ ok: true, ...result });
+    } catch (error) {
+      return json({ error: safeError(error) }, 502);
+    }
   }
   return null;
 }
