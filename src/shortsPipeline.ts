@@ -437,9 +437,9 @@ async function createInstagramSignedMediaUrl(asset: Row): Promise<string> {
   return signed.href;
 }
 
-async function publishApprovedAssetToNativeInstagram(asset: Row): Promise<Row> {
+async function publishApprovedAssetToNativeInstagram(asset: Row, reconcileOnly = false): Promise<Row> {
   if (!isNativeInstagramPublishingEnabled()) throw new Error("Native Instagram publishing is disabled by configuration");
-  if (asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram")) {
+  if ((!reconcileOnly && asset.status !== "approved") || (reconcileOnly && asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram")) {
     throw new Error("Instagram requires an unchanged approved asset and separate platform consent");
   }
   const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
@@ -459,7 +459,8 @@ async function publishApprovedAssetToNativeInstagram(asset: Row): Promise<Row> {
     videoUrl,
     caption: socialCaption(meta, "instagram"),
     approvalStillMatches: approvalMatchesAsset(asset),
-    platformConsentMatches: hasPlatformConsent(asset, "instagram")
+    platformConsentMatches: hasPlatformConsent(asset, "instagram"),
+    reconcileOnly
   }, {
     async findByIdempotencyKey(key) {
       const rows = await publisherDb("shorts_publications?select=id,status,idempotency_key,provider_container_id,provider_publish_id,provider_publish_started_at&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
@@ -1136,6 +1137,33 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       await addEvent(asset.id, "native_tiktok_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, status: status.status, uploaded_bytes: status.uploadedBytes });
       return json({ ok: true, status: status.status, uploadedBytes: status.uploadedBytes, reason });
     } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+  const nativeInstagramPublishMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish-instagram-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeInstagramPublishMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeInstagramPublishingEnabled()) return json({ error: "Native Instagram publishing is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeInstagramPublishMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram") || !accountLabel || asset.platform_consents?.instagram?.account_label !== accountLabel) {
+      return json({ error: "Instagram requires unchanged approval and consent for the configured account" }, 409);
+    }
+    try { return json({ ok: true, ...(await publishApprovedAssetToNativeInstagram(asset)) }); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+
+  const nativeInstagramReconcileMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/reconcile-instagram-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeInstagramReconcileMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeInstagramPublishingEnabled()) return json({ error: "Native Instagram reconciliation is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeInstagramReconcileMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
+    if (!asset || (asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram") || !accountLabel || asset.platform_consents?.instagram?.account_label !== accountLabel) {
+      return json({ error: "Instagram reconciliation requires unchanged approval and matching platform consent" }, 409);
+    }
+    try { return json({ ok: true, ...(await publishApprovedAssetToNativeInstagram(asset, true)) }); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   return null;
 }
