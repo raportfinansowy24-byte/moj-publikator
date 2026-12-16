@@ -79,3 +79,8 @@ The helper performs private-only resumable uploads using the existing YouTube so
 - `POST /v1/shorts/:id/publish-youtube-native` requires the existing Telegram approval to match the exact MP4 and metadata checksums, server authentication, `NATIVE_YOUTUBE_AUTO_PUBLISH=true`, and `SHORTS_PUBLICATION_ARMED=true`. It always uploads as private.
 - `POST /v1/shorts/:id/reconcile-youtube-native` checks the existing resumable session without blindly re-uploading media. It is authenticated and limited to ten reconciliation checks.
 - Both endpoints require the provider-state Supabase migration to be applied in a separately reviewed environment and `PUBLICATION_SESSION_ENCRYPTION_KEY` to be configured server-side.
+
+
+## Google Drive archive
+
+The publisher can archive the original imported MP4 and the exact existing metadata JSON sidecar to a configured Drive folder. The archive is disabled by default (`GOOGLE_DRIVE_ARCHIVE_ENABLED=false`). It records Drive file IDs and SHA-256 in `shorts_archives`, deduplicates by job ID and checksum, and allows at most three authenticated manual retries. Archive errors do not block Telegram approval. OAuth credentials remain server-side.
