@@ -112,7 +112,7 @@ export function trustedUploadSessionUrl(platform: "youtube" | "tiktok", value: s
     throw new Error("Provider upload session URL is invalid");
   const trusted = platform === "youtube"
     ? url.hostname === "www.googleapis.com" && url.pathname === "/upload/youtube/v3/videos" &&
-      url.searchParams.get("uploadType") === "resumable" && Boolean(url.searchParams.get("upload_id"))
+      Boolean(url.searchParams.get("upload_id"))
     : url.hostname === "open-upload.tiktokapis.com" && /^\/(?:upload|video)\/$/.test(url.pathname);
   if (!trusted) throw new Error("Provider upload session URL is not trusted");
   return url.href;
