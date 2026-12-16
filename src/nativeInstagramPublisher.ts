@@ -12,6 +12,7 @@ export type InstagramPublicationRow = {
   idempotency_key: string;
   provider_container_id?: string | null;
   provider_publish_id?: string | null;
+  provider_publish_started_at?: string | null;
 };
 
 export type NativeInstagramResult =
@@ -23,6 +24,7 @@ type Persistence = {
   findByIdempotencyKey(key: string): Promise<InstagramPublicationRow | null>;
   createWriteAhead(input: { assetId: string; integrationId: string; idempotencyKey: string }): Promise<InstagramPublicationRow>;
   saveContainer(publicationId: string, containerId: string): Promise<void>;
+  markPublishStarted(publicationId: string, containerId: string): Promise<void>;
   markPublished(publicationId: string, containerId: string, mediaId: string): Promise<void>;
   markFailed(publicationId: string, containerId: string, reason: string): Promise<void>;
   markNeedsReconciliation(publicationId: string, containerId: string | null, reason: string): Promise<void>;
@@ -40,7 +42,33 @@ const defaultProvider: Provider = {
   publish: publishFinishedInstagramReel
 };
 
-/** Instagram write-ahead state machine. Publishing is a separate side effect after FINISHED. */
+async function publishFinishedContainer(
+  row: InstagramPublicationRow,
+  containerId: string,
+  persistence: Persistence,
+  provider: Provider
+): Promise<NativeInstagramResult> {
+  const state = await provider.status(containerId);
+  if (state.status !== "FINISHED") {
+    const reason = "Instagram Reel container is not ready to publish; current status: " + state.status;
+    await persistence.markNeedsReconciliation(row.id, containerId, reason);
+    return { status: "needs_reconciliation", publicationId: row.id, containerId, reason };
+  }
+  // Durable write-ahead marker before the media_publish side effect prevents replay
+  // if the HTTP response is lost after Meta has accepted the publish request.
+  await persistence.markPublishStarted(row.id, containerId);
+  try {
+    const published = await provider.publish({ containerId, explicitlyConfirmed: true });
+    await persistence.markPublished(row.id, containerId, published.mediaId);
+    return { status: "published", publicationId: row.id, containerId, mediaId: published.mediaId };
+  } catch {
+    const reason = "Instagram media_publish outcome is unknown; do not replay automatically";
+    await persistence.markNeedsReconciliation(row.id, containerId, reason);
+    return { status: "needs_reconciliation", publicationId: row.id, containerId, reason };
+  }
+}
+
+/** Instagram write-ahead state machine. media_publish is called at most once per durable row. */
 export async function publishApprovedInstagramReel(input: {
   assetId: string;
   integrationId: string;
@@ -62,12 +90,16 @@ export async function publishApprovedInstagramReel(input: {
         mediaId: existing.provider_publish_id || null
       };
     }
-    return {
-      status: "needs_reconciliation",
-      publicationId: existing.id,
-      containerId: existing.provider_container_id || null,
-      reason: "An Instagram publication attempt already exists; reconcile it instead of creating another container"
-    };
+    const containerId = existing.provider_container_id || null;
+    if (!containerId || existing.provider_publish_started_at) {
+      return {
+        status: "needs_reconciliation",
+        publicationId: existing.id,
+        containerId,
+        reason: "An Instagram publish side effect may already have started; manual reconciliation is required"
+      };
+    }
+    return publishFinishedContainer(existing, containerId, persistence, provider);
   }
 
   const row = await persistence.createWriteAhead({
@@ -84,17 +116,9 @@ export async function publishApprovedInstagramReel(input: {
     });
     containerId = created.containerId;
     await persistence.saveContainer(row.id, containerId);
-    const status = await provider.status(containerId);
-    if (status.status !== "FINISHED") {
-      const reason = "Instagram Reel container is not ready to publish; current status: " + status.status;
-      await persistence.markNeedsReconciliation(row.id, containerId, reason);
-      return { status: "needs_reconciliation", publicationId: row.id, containerId, reason };
-    }
-    const published = await provider.publish({ containerId, explicitlyConfirmed: true });
-    await persistence.markPublished(row.id, containerId, published.mediaId);
-    return { status: "published", publicationId: row.id, containerId, mediaId: published.mediaId };
+    return await publishFinishedContainer(row, containerId, persistence, provider);
   } catch {
-    const reason = "Instagram container or publish outcome is unknown; inspect the durable container state before retrying";
+    const reason = "Instagram container creation or durable state storage has an unknown outcome";
     await persistence.markNeedsReconciliation(row.id, containerId, reason);
     return { status: "needs_reconciliation", publicationId: row.id, containerId, reason };
   }
