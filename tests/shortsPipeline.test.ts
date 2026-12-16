@@ -222,3 +222,12 @@ testCase("native YouTube publishing endpoint stays locked unless both independen
     assert.equal(response?.status, 423);
   });
 });
+
+
+testCase("native YouTube reconciliation endpoint requires server authentication", async () => {
+  await withEnv({ AGENT_API_KEY: "test-agent-secret" }, async () => {
+    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/reconcile-youtube-native", { method: "POST" });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 401);
+  });
+});
