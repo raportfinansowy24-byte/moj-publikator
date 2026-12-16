@@ -74,8 +74,8 @@ export async function startTikTokPrivateDirectPost(
     throw new Error("TikTok creator identity or privacy consent changed; request fresh confirmation");
   }
 
-  const chunkSize = Math.min(CHUNK_BYTES, video.size);
-  const totalChunkCount = Math.floor(video.size / chunkSize);
+  const totalChunkCount = Math.max(1, Math.ceil(video.size / CHUNK_BYTES));
+  const chunkSize = Math.ceil(video.size / totalChunkCount);
   const initBody = await providerJson<TikTokEnvelope<{ publish_id?: string; upload_url?: string }>>(
     fetch,
     API + "/post/publish/video/init/",
