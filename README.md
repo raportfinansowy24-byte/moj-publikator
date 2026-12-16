@@ -67,3 +67,8 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 - TikTok Direct Post helper fetches creator info before each post, requires explicit per-post consent, restricts privacy to `SELF_ONLY`, uploads chunks sequentially, and exposes a bounded status read.
 - Instagram Reels helper requires explicit per-post consent, an HTTPS video URL on a server allowlisted host, and a separate publish operation only after container status `FINISHED`.
 - Both adapters are helper-only. They are not wired into the RF24 runtime or scheduler; production use requires durable state integration and a user-facing consent flow.
+
+
+## Native YouTube adapter
+
+The helper performs private-only resumable uploads using the existing YouTube social metadata. It persists a write-ahead idempotency record through injected persistence dependencies, encrypts resumable session URIs with AES-256-GCM, and refuses to replay an existing or ambiguous attempt. A separate status reconciliation request can query the resumable session without re-uploading media. The helper is not automatically enabled or scheduled; runtime integration and an explicit per-post approval path are required.
