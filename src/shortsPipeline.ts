@@ -101,6 +101,12 @@ export function approvalMatchesAsset(asset: Row): boolean {
     && asset.approved_metadata_sha256 === metadataSha256(asset.metadata));
 }
 
+export function hasPlatformConsent(asset: Row, platform: "youtube" | "tiktok" | "instagram"): boolean {
+  const consent = asset.platform_consents?.[platform];
+  return Boolean(asset.status === "approved" && approvalMatchesAsset(asset)
+    && consent?.consented_at && consent?.user_id && consent.user_id === asset.approved_by);
+}
+
 function safeError(error: unknown): string {
   let message = error instanceof Error ? error.message : "Unknown error";
   for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "POSTIZ_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
@@ -643,7 +649,7 @@ async function telegramWebhook(request: Request): Promise<Response> {
   const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(assetId) + "&limit=1");
   const asset = rows?.[0];
   if (consentMatch) {
-    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !asset.platform_consents?.youtube?.consented_at) {
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "youtube")) {
       await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw zaakceptuj niezmieniony materiał.", show_alert: true });
       return json({ ok: true });
     }
