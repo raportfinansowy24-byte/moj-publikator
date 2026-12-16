@@ -68,3 +68,6 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 - Runtime: Bun (`bun run start`)
 - Unit tests: Node.js 22+ (`npm test`)
 - No deploy, migration, webhook registration, scheduler or public post is performed by this repository change.
+
+
+TikTok Direct Post follows the official Content Posting API requirements: creator-info query before each direct post, `video.publish` authorization, current creator identity check, explicit user confirmation, and private-only `SELF_ONLY` setting. The helper is deliberately not exposed through a route until RF24 has a consent UI and durable publish-state reconciliation. Official references: https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post and https://developers.tiktok.com/docs/en/content-posting-api-media-transfer-guide.
