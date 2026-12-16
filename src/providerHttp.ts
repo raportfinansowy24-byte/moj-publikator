@@ -1,15 +1,22 @@
 export type ProviderOperation = "read" | "idempotent" | "publish";
 
 export class ProviderRequestError extends Error {
+  readonly retryable: boolean;
+  readonly ambiguous: boolean;
+  readonly status?: number;
+
   constructor(
     name: "PlatformHttpError" | "NetworkError",
     message: string,
-    readonly retryable: boolean,
-    readonly ambiguous: boolean,
-    readonly status?: number,
+    retryable: boolean,
+    ambiguous: boolean,
+    status?: number,
   ) {
     super(message);
     this.name = name;
+    this.retryable = retryable;
+    this.ambiguous = ambiguous;
+    this.status = status;
   }
 }
 
