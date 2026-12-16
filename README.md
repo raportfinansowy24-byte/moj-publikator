@@ -71,3 +71,5 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 
 
 TikTok Direct Post follows the official Content Posting API requirements: creator-info query before each direct post, `video.publish` authorization, current creator identity check, explicit user confirmation, and private-only `SELF_ONLY` setting. The helper is deliberately not exposed through a route until RF24 has a consent UI and durable publish-state reconciliation. Official references: https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post and https://developers.tiktok.com/docs/en/content-posting-api-media-transfer-guide.
+
+Instagram Reels helper configuration: `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `INSTAGRAM_MEDIA_HOSTS`, and optional `INSTAGRAM_GRAPH_API_VERSION`. The media URL must be publicly reachable by Meta; RF24 must issue a short-lived, narrowly scoped URL only after approval. No permanent public bucket or unscoped media URL is used by this adapter.
