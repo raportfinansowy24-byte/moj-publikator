@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { startTikTokPrivateDirectPost } from "../src/tiktok.ts";
+import { startTikTokPrivateDirectPost, uploadTikTokVideoChunks } from "../src/tiktok.ts";
 
 test("TikTok Direct Post requires explicit per-post consent before API calls", async () => {
   const previous = process.env.TIKTOK_ACCESS_TOKEN;
@@ -65,15 +65,18 @@ test("TikTok Direct Post queries creator info and uploads sequential private chu
   }) as typeof fetch;
   try {
     const video = new Blob([new Uint8Array(15 * 1024 * 1024)], { type: "video/mp4" });
+    const order: string[] = [];
     const result = await startTikTokPrivateDirectPost(
       { caption: "Existing caption", hashtags: ["#finanse", "#shorts"] },
       video,
-      { explicitlyConfirmed: true, creatorUsername: "rf24", privacyLevel: "SELF_ONLY" }
+      { explicitlyConfirmed: true, creatorUsername: "rf24", privacyLevel: "SELF_ONLY" },
+      { async onSessionCreated(session) { order.push("persist:" + session.publishId); } }
     );
     assert.deepEqual(result, { status: "uploaded", publishId: "publish-123" });
     assert.equal(init.post_info.privacy_level, "SELF_ONLY");
     assert.equal(init.source_info.total_chunk_count, 2);
     assert.equal(uploads.length, 2);
+    assert.deepEqual(order, ["persist:publish-123"]);
     assert.equal(uploads[0].range, "bytes 0-7864319/15728640");
     assert.equal(uploads[1].range, "bytes 7864320-15728639/15728640");
   } finally {
@@ -106,4 +109,34 @@ test("TikTok status lookup classifies completion and preserves provider post IDs
     if (previous === undefined) delete process.env.TIKTOK_ACCESS_TOKEN;
     else process.env.TIKTOK_ACCESS_TOKEN = previous;
   }
+});
+
+
+test("TikTok chunk upload resumes only from an aligned provider-confirmed offset", async () => {
+  const originalFetch = globalThis.fetch;
+  let range: string | null = null;
+  globalThis.fetch = (async (_input: RequestInfo | URL, request?: RequestInit) => {
+    range = new Headers(request?.headers).get("Content-Range");
+    return new Response(null, { status: 201 });
+  }) as typeof fetch;
+  try {
+    const video = new Blob([new Uint8Array(15 * 1024 * 1024)], { type: "video/mp4" });
+    const result = await uploadTikTokVideoChunks(
+      "https://open-upload.tiktokapis.com/video/?upload_id=123&upload_token=secret",
+      video,
+      7864320
+    );
+    assert.deepEqual(result, { status: "uploaded" });
+    assert.equal(range, "bytes 7864320-15728639/15728640");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("TikTok chunk upload refuses a non-aligned resume offset", async () => {
+  const video = new Blob([new Uint8Array(15 * 1024 * 1024)], { type: "video/mp4" });
+  const result = await uploadTikTokVideoChunks(
+    "https://open-upload.tiktokapis.com/video/?upload_id=123&upload_token=secret",
+    video,
+    1024
+  );
+  assert.equal(result.status, "needs_reconciliation");
 });
