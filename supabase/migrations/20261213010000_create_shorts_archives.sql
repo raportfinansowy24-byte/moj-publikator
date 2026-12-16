@@ -42,16 +42,14 @@ alter table public.shorts_assets
   add column if not exists approved_sha256 text,
   add column if not exists approved_metadata_sha256 text;
 
-do $
+do $$
 begin
   if not exists (select 1 from pg_constraint where conname = 'shorts_assets_approved_sha256_format') then
     alter table public.shorts_assets add constraint shorts_assets_approved_sha256_format
-      check (approved_sha256 is null or approved_sha256 ~ '^[a-f0-9]{64}
-);
+      check (approved_sha256 is null or approved_sha256 ~ '^[a-f0-9]{64}$');
   end if;
   if not exists (select 1 from pg_constraint where conname = 'shorts_assets_approved_metadata_sha256_format') then
     alter table public.shorts_assets add constraint shorts_assets_approved_metadata_sha256_format
-      check (approved_metadata_sha256 is null or approved_metadata_sha256 ~ '^[a-f0-9]{64}
-);
+      check (approved_metadata_sha256 is null or approved_metadata_sha256 ~ '^[a-f0-9]{64}$');
   end if;
-end $;
+end $$;
