@@ -60,3 +60,8 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 - Runtime: Bun (`bun run start`)
 - Unit tests: Node.js 22+ (`npm test`)
 - No deploy, migration, webhook registration, scheduler or public post is performed by this repository change.
+
+
+## Native YouTube adapter
+
+The helper performs private-only resumable uploads using the existing YouTube social metadata. It persists a write-ahead idempotency record through injected persistence dependencies, encrypts resumable session URIs with AES-256-GCM, and refuses to replay an existing or ambiguous attempt. A separate status reconciliation request can query the resumable session without re-uploading media. The helper is not automatically enabled or scheduled; runtime integration and an explicit per-post approval path are required.
