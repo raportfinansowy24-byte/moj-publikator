@@ -60,3 +60,10 @@ See `.env.example`. Required server-side credentials include the publisher Supab
 - Runtime: Bun (`bun run start`)
 - Unit tests: Node.js 22+ (`npm test`)
 - No deploy, migration, webhook registration, scheduler or public post is performed by this repository change.
+
+
+## Native TikTok and Instagram adapters
+
+- TikTok Direct Post helper fetches creator info before each post, requires explicit per-post consent, restricts privacy to `SELF_ONLY`, uploads chunks sequentially, and exposes a bounded status read.
+- Instagram Reels helper requires explicit per-post consent, an HTTPS video URL on a server allowlisted host, and a separate publish operation only after container status `FINISHED`.
+- Both adapters are helper-only. They are not wired into the RF24 runtime or scheduler; production use requires durable state integration and a user-facing consent flow.
