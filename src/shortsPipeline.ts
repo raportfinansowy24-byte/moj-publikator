@@ -35,10 +35,6 @@ function authorized(req: Request): boolean {
   return Boolean(expected) && equalSecret(req.headers.get("x-agent-api-key") || "", expected);
 }
 
-export function isPostizPublishingEnabled(autoPublish = env("POSTIZ_AUTO_PUBLISH"), armed = env("SHORTS_PUBLICATION_ARMED")): boolean {
-  return autoPublish === "true" && armed === "true";
-}
-
 export function timestampFromJobId(id: string): number | null {
   const match = /^stock_script-(\d{13})-[a-z0-9]+$/i.exec(id);
   return match ? Number(match[1]) : null;
@@ -75,21 +71,6 @@ export function findUniquePipelineRun(jobId: string, runs: Row[], windowMs = DEF
   return { run: candidates[0].run, candidates: 1, deltaMs: Math.abs((candidates[0].timestamp as number) - jobTimestamp) };
 }
 
-export function findPostizPostResult(rows: Row[], integrationId: string): Row | null {
-  return rows.find((row) => {
-    const returnedIntegration = typeof row.integration === "string"
-      ? row.integration
-      : row.integration?.id;
-    return returnedIntegration === integrationId;
-  }) || null;
-}
-
-export function canRetryPublication(rows: Row[]): boolean {
-  return rows.length > 0 && rows.every((row) =>
-    row.status === "failed" && !row.postiz_post_id && Number(row.attempt_count) < 2
-  );
-}
-
 export function isMp4(bytes: Uint8Array): boolean {
   return bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp" && bytes.length <= MAX_VIDEO_BYTES;
 }
@@ -112,7 +93,7 @@ export function hasPlatformConsent(asset: Row, platform: "youtube" | "tiktok" | 
 
 function safeError(error: unknown): string {
   let message = error instanceof Error ? error.message : "Unknown error";
-  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "POSTIZ_API_KEY", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
+  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
     const secret = env(key);
     if (secret) message = message.split(secret).join("[redacted]");
   }
@@ -201,7 +182,7 @@ function socialCaption(meta: SocialMeta, provider: string): string {
       : normalized === "instagram" || normalized === "instagramreels"
         ? meta.instagramReels
         : null;
-  if (!channel) throw new Error("No existing social metadata for Postiz provider " + provider);
+  if (!channel) throw new Error("No existing social metadata for provider " + provider);
   return [channel.caption, channel.hashtags.join(" ")].filter(Boolean).join("\n\n");
 }
 
@@ -241,20 +222,6 @@ async function telegram(method: string, payload: Row): Promise<any> {
   const result = await response.json() as any;
   if (!response.ok || !result.ok) throw new Error("Telegram " + method + " failed (" + response.status + ")");
   return result.result;
-}
-
-export function buildPostizSettings(provider: string, meta: SocialMeta): Row {
-  const normalized = provider.toLowerCase().replace(/[-_ ]/g, "");
-  if (normalized === "youtube" || normalized === "youtubeshorts") {
-    return { __type: "youtube", title: meta.youtubeShorts.title.trim(), type: "public", selfDeclaredMadeForKids: "no", tags: [], made_with_ai: true };
-  }
-  if (normalized === "tiktok") {
-    return { __type: "tiktok", title: "", privacy_level: "PUBLIC_TO_EVERYONE", duet: false, stitch: false, comment: true, autoAddMusic: "no", brand_content_toggle: false, brand_organic_toggle: false, video_made_with_ai: true, content_posting_method: "DIRECT_POST" };
-  }
-  if (normalized === "instagram" || normalized === "instagramreels") {
-    return { __type: "instagram", post_type: "post", is_trial_reel: false, collaborators: [], made_with_ai: true };
-  }
-  throw new Error("Unsupported Postiz provider " + provider);
 }
 
 function isNativeYouTubePublishingEnabled(): boolean {
@@ -518,293 +485,6 @@ async function publishApprovedAssetToNativeInstagram(asset: Row, reconcileOnly =
   return result;
 }
 
-async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<void> {
-  if (!isPostizPublishingEnabled()) return;
-  if (asset.status !== "approved" || !approvalMatchesAsset(asset)) {
-    throw new Error("Publication requires an unchanged approved MP4 and metadata snapshot");
-  }
-  const apiKey = env("POSTIZ_API_KEY");
-    let base = env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1";
-    while (base.endsWith("/")) base = base.slice(0, -1);
-  const configured = env("POSTIZ_INTEGRATIONS").split(",").map((part) => {
-    const split = part.trim().indexOf(":");
-    return split > 0 ? { provider: part.trim().slice(0, split).toLowerCase(), id: part.trim().slice(split + 1) } : null;
-  }).filter((item): item is { provider: string; id: string } => Boolean(item?.provider && item.id));
-  if (!apiKey || !configured.length) throw new Error("Postiz credentials or integrations are not configured");
-  const meta = asset.metadata.socialMeta as SocialMeta;
-  const existing = await publisherDb("shorts_publications?select=id,status,postiz_post_id,attempt_count,integration_id&asset_id=eq." + encodeURIComponent(asset.id));
-  if (existing?.length) {
-    if (!allowOneRetry || !canRetryPublication(existing)) throw new Error("Publication already started; retry is not safe or the attempt limit was reached");
-    const oldIds = existing.map((row: Row) => String(row.integration_id)).sort().join("|");
-    const newIds = configured.map((item) => item.id).sort().join("|");
-    if (oldIds !== newIds) throw new Error("Postiz integrations changed since the failed attempt; manual reconciliation is required");
-  }
-
-  const integrationsResponse = await fetch(base + "/integrations", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20_000) });
-  if (!integrationsResponse.ok) throw new Error("Postiz integrations check failed (" + integrationsResponse.status + ")");
-  const integrationsBody = await integrationsResponse.json() as any;
-  const integrations = Array.isArray(integrationsBody) ? integrationsBody : integrationsBody.integrations || [];
-  const available = new Set(integrations.map((item: any) => item.id).filter(Boolean));
-  if (configured.some((item) => !available.has(item.id))) throw new Error("One or more configured Postiz integrations are unavailable");
-
-  if (existing?.length) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id) + "&status=eq.failed", {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "publishing", attempt_count: 2, last_error: null, updated_at: new Date().toISOString() })
-    });
-  }
-  if (!existing?.length) {
-    await publisherDb("shorts_publications", {
-      method: "POST", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify(configured.map((item) => ({ asset_id: asset.id, provider: item.provider, integration_id: item.id, status: "publishing", attempt_count: 1 })))
-    });
-  }
-  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
-    method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "publishing", updated_at: new Date().toISOString() })
-  });
-  let file: Blob;
-  try { file = await downloadFromStorage(asset.storage_path); }
-  catch (error) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: "Private storage download failed", updated_at: new Date().toISOString() }) });
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "publisher_storage_download_failed", "publishing", "failed");
-    throw error;
-  }
-  const form = new FormData();
-  form.set("file", file, asset.filename);
-  let uploadResponse: Response;
-  try {
-    uploadResponse = await fetch(base + "/upload", { method: "POST", headers: { Authorization: apiKey }, body: form, signal: AbortSignal.timeout(120_000) });
-  } catch (error) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: safeError(error), updated_at: new Date().toISOString() }) });
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "postiz_upload_transport_failed", "publishing", "failed", { error: safeError(error) });
-    throw error;
-  }
-  if (!uploadResponse.ok) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: "Postiz media upload failed (" + uploadResponse.status + ")", updated_at: new Date().toISOString() }) });
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "postiz_upload_failed", "publishing", "failed");
-    throw new Error("Postiz media upload failed (" + uploadResponse.status + ")");
-  }
-  let media: any;
-  try { media = await uploadResponse.json(); }
-  catch (error) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", last_error: safeError(error), updated_at: new Date().toISOString() }) });
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "postiz_upload_response_failed", "publishing", "failed", { error: safeError(error) });
-    throw error;
-  }
-  if (!media.id || !media.path || !String(media.path).startsWith("https://uploads.postiz.com/")) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", last_error: "Postiz returned an invalid media reference", updated_at: new Date().toISOString() }) });
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "postiz_media_reference_invalid", "publishing", "needs_reconciliation");
-    throw new Error("Postiz returned an invalid media reference");
-  }
-
-  const posts = configured.map((item) => ({
-    integration: { id: item.id },
-    value: [{ content: socialCaption(meta, item.provider), image: [{ id: media.id, path: media.path }] }],
-    settings: buildPostizSettings(item.provider, meta)
-  }));
-  try {
-    const response = await fetch(base + "/posts", {
-      method: "POST", headers: { Authorization: apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "now", date: new Date().toISOString(), shortLink: false, tags: [], posts }),
-      signal: AbortSignal.timeout(60_000)
-    });
-    if (!response.ok) throw new Error("Postiz post creation outcome requires reconciliation (" + response.status + ")");
-    const created = await response.json() as any;
-    if (!Array.isArray(created) || created.length !== configured.length) throw new Error("Postiz response did not confirm every requested channel");
-    const postIds: string[] = [];
-    for (const item of configured) {
-      const match = findPostizPostResult(created, item.id);
-      const postId = match?.postId || match?.id;
-      if (!postId) throw new Error("Postiz did not return a post ID for integration " + item.id);
-      postIds.push(postId);
-      await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id) + "&integration_id=eq." + encodeURIComponent(item.id), {
-        method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "published", postiz_post_id: postId, media_id: media.id, media_path: media.path, published_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-      });
-    }
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "postiz_published", "approved", "published", { postiz_post_ids: postIds, media_id: media.id });
-  } catch (error) {
-    await publisherDb("shorts_publications?asset_id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", last_error: safeError(error), updated_at: new Date().toISOString() }) });
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "needs_reconciliation", updated_at: new Date().toISOString() }) });
-    await addEvent(asset.id, "postiz_outcome_unknown", "publishing", "needs_reconciliation");
-    throw error;
-  }
-}
-
-async function archiveImportedAsset(asset: Row, videoBytes: Uint8Array): Promise<"archived" | "disabled" | "already_archived" | "failed"> {
-  if (env("GOOGLE_DRIVE_ARCHIVE_ENABLED") !== "true") return "disabled";
-  const existing = await publisherDb("shorts_archives?select=id,status,attempt_count,checksum_sha256&asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive&limit=1");
-  const row = existing?.[0];
-  if (row?.status === "archived") {
-    if (row.checksum_sha256 !== asset.sha256) throw new Error("Drive archive ledger checksum conflicts with imported asset");
-    return "already_archived";
-  }
-  const attempts = Number(row?.attempt_count || 0);
-  if (attempts >= 3) throw new Error("Google Drive archive retry limit reached; manual reconciliation required");
-  const nextAttempt = attempts + 1;
-  const folderId = env("GOOGLE_DRIVE_FOLDER_ID") || null;
-  const payload = {
-    asset_id: asset.id, destination: "google_drive", status: "uploading",
-    drive_folder_id: folderId, attempt_count: nextAttempt, last_error: null,
-    checksum_sha256: asset.sha256, updated_at: new Date().toISOString()
-  };
-  if (row?.id) {
-    await publisherDb("shorts_archives?id=eq." + encodeURIComponent(row.id), {
-      method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(payload)
-    });
-  } else {
-    await publisherDb("shorts_archives?on_conflict=asset_id%2Cdestination", {
-      method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(payload)
-    });
-  }
-  try {
-    const archived = await archiveShortToGoogleDrive({
-      jobId: String(asset.source_job_id),
-      filename: String(asset.filename),
-      video: new Blob([videoBytes], { type: "video/mp4" }),
-      metadata: asset.metadata || {}
-    });
-    await publisherDb("shorts_archives?asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive", {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({
-        status: "archived", drive_folder_id: folderId, drive_file_id: archived.fileId,
-        drive_metadata_file_id: archived.metadataFileId, checksum_sha256: archived.checksumSha256,
-        archived_at: new Date().toISOString(), last_error: null, updated_at: new Date().toISOString()
-      })
-    });
-    await addEvent(asset.id, "drive_archive_completed", "uploading", "archived", {
-      drive_file_id: archived.fileId, drive_metadata_file_id: archived.metadataFileId,
-      checksum_sha256: archived.checksumSha256, already_archived: archived.alreadyArchived
-    });
-    return "archived";
-  } catch (error) {
-    const message = safeError(error);
-    await publisherDb("shorts_archives?asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive", {
-      method: "PATCH", headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "failed", last_error: message, updated_at: new Date().toISOString() })
-    });
-    await addEvent(asset.id, "drive_archive_failed", "uploading", "failed", { error: message, attempt_count: nextAttempt });
-    return "failed";
-  }
-}
-
-
-async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
-  const jobId = String(job.id || "");
-  let asset = await findAssetBySourceJob(jobId);
-  if (asset && asset.status !== "metadata_missing") return { jobId, result: "already_imported", status: asset.status };
-  const requestedWindowMs = Number(env("GENERATOR_METADATA_MATCH_WINDOW_MS"));
-  const windowMs = Number.isFinite(requestedWindowMs) && requestedWindowMs > 0 ? Math.min(requestedWindowMs, DEFAULT_MATCH_WINDOW_MS) : DEFAULT_MATCH_WINDOW_MS;
-  const match = findUniquePipelineRun(jobId, runs, windowMs);
-  if (!match.run) {
-    if (!asset) {
-      const created = await publisherDb("shorts_assets", {
-        method: "POST", headers: { Prefer: "return=representation" },
-        body: JSON.stringify([{ source_job_id: jobId, status: "metadata_missing", filename: job.output_filename || null, source_output_url: job.output_url || null, metadata: { match_candidates: match.candidates, match_delta_ms: match.deltaMs, reason: "No unique pipeline run with existing socialMeta within the configured timestamp window" } }])
-      });
-      asset = created?.[0] || null;
-    }
-    return { jobId, result: match.candidates > 1 ? "ambiguous_metadata" : "metadata_missing", candidates: match.candidates };
-  }
-
-  const run = match.run;
-  const socialMeta = run.plan.socialMeta as SocialMeta;
-  const previousStatus = asset?.status || null;
-  const generatorBase = (env("GENERATOR_BASE_URL") || DEFAULT_GENERATOR_URL).replace(/\/+$/, "");
-  const expectedPath = "/api/assembly/files/" + jobId + "/" + String(job.output_filename || "");
-  if (!job.output_filename || job.output_url !== expectedPath) throw new Error("Generator output path does not match the expected job and filename");
-  const statusResponse = await fetch(generatorBase + "/api/assembly/job/" + encodeURIComponent(jobId), { signal: AbortSignal.timeout(20_000) });
-  if (!statusResponse.ok) throw new Error("Generator assembly status request failed (" + statusResponse.status + ")");
-  const assembly = await statusResponse.json() as any;
-  if (assembly.renderStatus?.status !== "completed" || assembly.assembledVideo?.filename !== job.output_filename) throw new Error("Generator job is not confirmed completed or filename does not match");
-  if (Number(assembly.assembledVideo?.width) !== 1080 || Number(assembly.assembledVideo?.height) !== 1920) throw new Error("Generator output is not 1080x1920 vertical video");
-  if (assembly.assembledVideo?.qaReport?.status === "blocked") throw new Error("Generator QA report is blocked");
-  const fileResponse = await fetch(generatorBase + expectedPath, { signal: AbortSignal.timeout(120_000) });
-  if (!fileResponse.ok || !(fileResponse.headers.get("content-type") || "").toLowerCase().includes("video/mp4")) throw new Error("Generator MP4 download failed or returned an unexpected content type");
-  const bytes = new Uint8Array(await fileResponse.arrayBuffer());
-  if (bytes.length < 1024 || bytes.length > MAX_VIDEO_BYTES || !isMp4(bytes)) throw new Error("Downloaded MP4 failed container or size validation");
-  if (Number(assembly.assembledVideo.fileSizeBytes) !== bytes.length) throw new Error("Downloaded MP4 size does not match generator render metadata");
-  if (job.file_size_bytes && Number(job.file_size_bytes) !== bytes.length) throw new Error("Downloaded MP4 size does not match generator job record");
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  const duplicate = await publisherDb("shorts_assets?select=id,source_job_id,status&sha256=eq." + hash + "&limit=1");
-  if (duplicate?.length && duplicate[0].source_job_id !== jobId) return { jobId, result: "duplicate_content", duplicateAssetId: duplicate[0].id };
-
-  const storagePath = jobId + "/" + hash + ".mp4";
-  await uploadToStorage(storagePath, bytes);
-  const metadata = {
-    scriptTitle: String(run.title || run.plan.scriptTitle || ""),
-    socialMeta,
-    sourcePipelineRunId: run.id,
-    sourceJobId: jobId,
-    metadataMatchDeltaMs: match.deltaMs,
-    render: assembly.assembledVideo
-  };
-  if (asset?.id) {
-    await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
-      method: "PATCH", headers: { Prefer: "return=representation" },
-      body: JSON.stringify({ source_pipeline_run_id: run.id, sha256: hash, mime_type: "video/mp4", size_bytes: bytes.length, storage_bucket: BUCKET, storage_path: storagePath, metadata, status: "received", updated_at: new Date().toISOString() })
-    });
-    asset = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(asset.id) + "&limit=1").then((rows) => rows?.[0]);
-  } else {
-    const created = await publisherDb("shorts_assets", {
-      method: "POST", headers: { Prefer: "return=representation" },
-      body: JSON.stringify([{ source_job_id: jobId, source_pipeline_run_id: run.id, source_output_url: job.output_url, filename: job.output_filename, sha256: hash, mime_type: "video/mp4", size_bytes: bytes.length, storage_bucket: BUCKET, storage_path: storagePath, metadata, status: "received" }])
-    });
-    asset = created?.[0];
-  }
-  if (!asset) throw new Error("Imported asset record could not be read back");
-  await addEvent(asset.id, "asset_imported", previousStatus, "received", { source_job_id: jobId, source_pipeline_run_id: run.id, sha256: hash, size_bytes: bytes.length, metadata_match_delta_ms: match.deltaMs });
-  let driveArchiveStatus: string = "disabled";
-  try { driveArchiveStatus = await archiveImportedAsset(asset, bytes); }
-  catch (error) {
-    driveArchiveStatus = "failed";
-    await addEvent(asset.id, "drive_archive_blocked", "received", "received", { error: safeError(error) });
-  }
-  if (bytes.length <= TELEGRAM_VIDEO_LIMIT && env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")) {
-    try {
-      const sent = await sendTelegramApproval(asset);
-      await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
-        method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "pending_approval", telegram_chat_id: sent.chatId, telegram_message_id: sent.messageId, updated_at: new Date().toISOString() })
-      });
-      await addEvent(asset.id, "approval_requested", "received", "pending_approval", { telegram_message_id: sent.messageId });
-      return { jobId, result: "pending_approval", assetId: asset.id, runId: run.id, driveArchiveStatus };
-    } catch (error) {
-      await addEvent(asset.id, "telegram_delivery_failed", "received", "received", { error: safeError(error) });
-    }
-  }
-  return { jobId, result: "received", assetId: asset.id, runId: run.id, driveArchiveStatus };
-}
-
-async function generatorDbAll(path: string, pageSize = 1000): Promise<Row[]> {
-  const { url, key } = generatorDbConfig();
-  const all: Row[] = [];
-  for (let offset = 0; ; offset += pageSize) {
-    const response = await fetch(url + "/rest/v1/" + path, {
-      headers: {
-        apikey: key,
-        Authorization: "Bearer " + key,
-        "Range-Unit": "items",
-        Range: offset + "-" + (offset + pageSize - 1)
-      },
-      signal: AbortSignal.timeout(25_000)
-    });
-    const body = await response.text();
-    if (!response.ok) throw new Error("Generator database page read failed (" + response.status + ")");
-    const page = body ? JSON.parse(body) : [];
-    if (!Array.isArray(page)) throw new Error("Generator database returned a non-array page");
-    all.push(...page);
-    if (page.length < pageSize) break;
-  }
-  return all;
-}
-
 async function syncCompletedJobs(): Promise<Response> {
   try {
     const jobs = await generatorDbAll("short_jobs?select=id,status,output_url,output_filename,duration_seconds,file_size_bytes,short_metadata,created_at,updated_at&status=eq.completed&order=updated_at.desc,id.asc");
@@ -899,10 +579,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       publisher_supabase_configured: Boolean(env("SUPABASE_URL") && env("SUPABASE_SERVICE_ROLE_KEY")),
       generator_supabase_configured: Boolean(env("GENERATOR_SUPABASE_SERVICE_ROLE_KEY")),
       telegram_configured: Boolean(env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID") && env("TELEGRAM_APPROVER_USER_ID") && env("TELEGRAM_WEBHOOK_SECRET")),
-      postiz_configured: Boolean(env("POSTIZ_API_KEY") && env("POSTIZ_INTEGRATIONS")),
-      postiz_auto_publish_configured: env("POSTIZ_AUTO_PUBLISH") === "true",
       publication_armed: env("SHORTS_PUBLICATION_ARMED") === "true",
-      postiz_publish_enabled: isPostizPublishingEnabled(),
       youtube_native_enabled: isNativeYouTubePublishingEnabled(),
       tiktok_native_enabled: isNativeTikTokPublishingEnabled(),
       tiktok_creator_configured: Boolean(env("TIKTOK_CREATOR_USERNAME") && env("TIKTOK_ACCESS_TOKEN")),
@@ -932,48 +609,9 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     const result = await telegram("setWebhook", { url: appUrl + "/v1/telegram/webhook", secret_token: secret, allowed_updates: ["callback_query"] });
     return json({ ok: true, result: { url: result?.url || appUrl + "/v1/telegram/webhook" } });
   }
-  if (request.method === "GET" && url.pathname === "/v1/postiz/status") {
-    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
-    const apiKey = env("POSTIZ_API_KEY");
-    if (!apiKey) return json({ configured: false, reachable: false, integrations: 0 });
-    let base = env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1";
-    while (base.endsWith("/")) base = base.slice(0, -1);
-    const [connectedResponse, integrationsResponse] = await Promise.all([
-      fetch(base + "/is-connected", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20000) }),
-      fetch(base + "/integrations", { headers: { Authorization: apiKey }, signal: AbortSignal.timeout(20000) })
-    ]);
-    if (!connectedResponse.ok || !integrationsResponse.ok) return json({ configured: true, reachable: false, connected: false, integrations: 0 });
-    const connected = await connectedResponse.json() as any;
-    const body = await integrationsResponse.json() as any;
-    const integrations = Array.isArray(body) ? body : body.integrations || [];
-    const isConnected = connected === true || connected?.connected === true || connected?.isConnected === true;
-    return json({ configured: true, reachable: true, connected: isConnected, integrations: integrations.length, providers: [...new Set(integrations.map((item: any) => String(item.provider || item.identifier || "").toLowerCase()).filter(Boolean))] });
-  }
   if (request.method === "POST" && url.pathname === "/v1/telegram/webhook") {
     try { return await telegramWebhook(request); }
     catch (error) { console.error("Telegram webhook failed", safeError(error)); return json({ error: "Webhook processing failed" }, 500); }
-  }
-  const publishMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish$/.exec(url.pathname);
-  if (request.method === "POST" && publishMatch) {
-    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
-    if (!isPostizPublishingEnabled()) return json({ error: "Publication is disabled by configuration" }, 423);
-    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(publishMatch[1]) + "&limit=1");
-    const asset = rows?.[0];
-    if (!asset || asset.status !== "approved") return json({ error: "Only approved assets can be published" }, 409);
-    try { await publishApprovedAsset(asset); return json({ ok: true }); }
-    catch (error) { return json({ error: safeError(error) }, 502); }
-  }
-  const retryMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/retry-publication$/.exec(url.pathname);
-  if (request.method === "POST" && retryMatch) {
-    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
-    if (!isPostizPublishingEnabled()) return json({ error: "Publication is disabled by configuration" }, 423);
-    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(retryMatch[1]) + "&limit=1");
-    const asset = rows?.[0];
-    if (!asset || asset.status !== "failed" || !asset.approved_at) return json({ error: "Only previously approved assets with a failed pre-publication attempt can be retried" }, 409);
-    const attempts = await publisherDb("shorts_publications?select=status,attempt_count,postiz_post_id&asset_id=eq." + encodeURIComponent(asset.id));
-    if (!canRetryPublication(attempts || [])) return json({ error: "Retry is unsafe or the two-attempt limit has been reached" }, 409);
-    try { await publishApprovedAsset(asset, true); return json({ ok: true }); }
-    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   const approvalMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/request-approval$/.exec(url.pathname);
   if (request.method === "POST" && approvalMatch) {
