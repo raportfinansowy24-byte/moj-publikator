@@ -63,7 +63,8 @@ export async function queryTikTokCreatorInfo(): Promise<TikTokCreatorInfo> {
 export async function startTikTokPrivateDirectPost(
   meta: { caption: string; hashtags: string[] },
   video: Blob,
-  consent: { explicitlyConfirmed: boolean; creatorUsername: string; privacyLevel: "SELF_ONLY" }
+  consent: { explicitlyConfirmed: boolean; creatorUsername: string; privacyLevel: "SELF_ONLY" },
+  hooks: { onSessionCreated?: (session: { publishId: string; uploadUrl: string }) => Promise<void> } = {}
 ): Promise<TikTokDirectPostResult> {
   if (!consent.explicitlyConfirmed) throw new Error("TikTok Direct Post requires explicit per-post user consent");
   if (!(video instanceof Blob) || video.size < 1024 || video.size > 100 * 1024 * 1024) {
@@ -106,13 +107,36 @@ export async function startTikTokPrivateDirectPost(
     throw new Error("TikTok did not return a publish ID and upload URL");
   }
   const uploadUrl = trustedUploadSessionUrl("tiktok", initialized.upload_url);
+  // Persist the signed URL encrypted before any media bytes are sent.
+  await hooks.onSessionCreated?.({ publishId: initialized.publish_id, uploadUrl });
+  const uploaded = await uploadTikTokVideoChunks(uploadUrl, video);
+  return uploaded.status === "uploaded"
+    ? { status: "uploaded", publishId: initialized.publish_id }
+    : { status: "needs_reconciliation", publishId: initialized.publish_id, reason: uploaded.reason };
+}
 
-  let offset = 0;
+
+export async function uploadTikTokVideoChunks(
+  uploadUrlValue: string,
+  video: Blob,
+  startOffset = 0
+): Promise<{ status: "uploaded" } | { status: "needs_reconciliation"; reason: string }> {
+  if (!(video instanceof Blob) || video.size < 1024 || video.size > 100 * 1024 * 1024) {
+    throw new Error("TikTok MP4 size is invalid");
+  }
+  if (!Number.isSafeInteger(startOffset) || startOffset < 0 || startOffset > video.size) {
+    throw new Error("TikTok resume offset is invalid");
+  }
+  const uploadUrl = trustedUploadSessionUrl("tiktok", uploadUrlValue);
+  const totalChunkCount = Math.max(1, Math.ceil(video.size / CHUNK_BYTES));
+  const chunkSize = Math.ceil(video.size / totalChunkCount);
+  if (startOffset !== video.size && startOffset % chunkSize !== 0) {
+    return { status: "needs_reconciliation", reason: "TikTok reported a non-aligned upload offset; manual reconciliation is required" };
+  }
+  let offset = startOffset;
   try {
     while (offset < video.size) {
-      const remaining = video.size - offset;
-      const length = Math.min(chunkSize, remaining);
-      // TikTok requires the final chunk to absorb any trailing bytes.
+      const length = Math.min(chunkSize, video.size - offset);
       const chunk = video.slice(offset, offset + length, "video/mp4");
       const end = offset + length - 1;
       const response = await fetch(uploadUrl, {
@@ -127,24 +151,15 @@ export async function startTikTokPrivateDirectPost(
       });
       const finalChunk = end === video.size - 1;
       if ((!finalChunk && response.status !== 206) || (finalChunk && response.status !== 201)) {
-        return {
-          status: "needs_reconciliation",
-          publishId: initialized.publish_id,
-          reason: "TikTok chunk upload returned HTTP " + response.status + "; do not replay without status reconciliation"
-        };
+        return { status: "needs_reconciliation", reason: "TikTok chunk upload returned HTTP " + response.status + "; query status before retrying" };
       }
       offset += length;
     }
   } catch {
-    return {
-      status: "needs_reconciliation",
-      publishId: initialized.publish_id,
-      reason: "TikTok upload transport outcome is unknown; reconcile publish status before any retry"
-    };
+    return { status: "needs_reconciliation", reason: "TikTok upload transport outcome is unknown; query status before retrying" };
   }
-  return { status: "uploaded", publishId: initialized.publish_id };
+  return { status: "uploaded" };
 }
-
 
 export type TikTokPublishStatus = {
   status: "PROCESSING_UPLOAD" | "PROCESSING_DOWNLOAD" | "SEND_TO_USER_INBOX" | "PUBLISH_COMPLETE" | "FAILED";
