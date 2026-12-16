@@ -653,8 +653,19 @@ async function telegramWebhook(request: Request): Promise<Response> {
       await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw zaakceptuj niezmieniony materiał.", show_alert: true });
       return json({ ok: true });
     }
+    const accountLabel = provider === "youtube"
+      ? (env("YOUTUBE_CHANNEL_LABEL") || "YouTube")
+      : provider === "tiktok"
+        ? env("TIKTOK_CREATOR_USERNAME")
+        : env("INSTAGRAM_ACCOUNT_LABEL");
+    if (!accountLabel) {
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw skonfiguruj nazwę konta dla tej platformy.", show_alert: true });
+      return json({ ok: true });
+    }
     const now = new Date().toISOString();
-    const consents = { ...(asset.platform_consents || {}), [provider as string]: { consented_at: now, user_id: senderId, privacy_level: "private" } };
+    const consents = { ...(asset.platform_consents || {}), [provider as string]: {
+      consented_at: now, user_id: senderId, account_label: accountLabel, privacy_level: "private"
+    } };
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(assetId), {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ platform_consents: consents, updated_at: now })
@@ -681,7 +692,7 @@ async function telegramWebhook(request: Request): Promise<Response> {
     reply_markup: next === "approved" ? { inline_keyboard: [
       [{ text: "Zgoda YouTube (prywatnie)", callback_data: "rf24:consent:youtube:" + assetId }],
       [{ text: "Zgoda TikTok (prywatnie)", callback_data: "rf24:consent:tiktok:" + assetId }],
-      [{ text: "Zgoda Instagram", callback_data: "rf24:consent:instagram:" + assetId }]
+      [{ text: "Zgoda Instagram: " + (env("INSTAGRAM_ACCOUNT_LABEL") || "konto nieustawione"), callback_data: "rf24:consent:instagram:" + assetId }]
     ] } : { inline_keyboard: [] }
   });
   // Approval and platform-specific consent are separate decisions. Neither triggers publishing.
