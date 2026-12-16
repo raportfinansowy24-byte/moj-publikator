@@ -1,3 +1,4 @@
+import { archiveShortToGoogleDrive } from "./googleDrive.ts";
 import { publishApprovedYouTube } from "./nativeYouTubePublisher.ts";
 import { decryptPublicationSessionUri } from "./publicationSessionCrypto.ts";
 import { publicationIdempotencyKey } from "./publicationIdentity.ts";
@@ -437,6 +438,64 @@ async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<
   }
 }
 
+async function archiveImportedAsset(asset: Row, videoBytes: Uint8Array): Promise<"archived" | "disabled" | "already_archived" | "failed"> {
+  if (env("GOOGLE_DRIVE_ARCHIVE_ENABLED") !== "true") return "disabled";
+  const existing = await publisherDb("shorts_archives?select=id,status,attempt_count,checksum_sha256&asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive&limit=1");
+  const row = existing?.[0];
+  if (row?.status === "archived") {
+    if (row.checksum_sha256 !== asset.sha256) throw new Error("Drive archive ledger checksum conflicts with imported asset");
+    return "already_archived";
+  }
+  const attempts = Number(row?.attempt_count || 0);
+  if (attempts >= 3) throw new Error("Google Drive archive retry limit reached; manual reconciliation required");
+  const nextAttempt = attempts + 1;
+  const folderId = env("GOOGLE_DRIVE_FOLDER_ID") || null;
+  const payload = {
+    asset_id: asset.id, destination: "google_drive", status: "uploading",
+    drive_folder_id: folderId, attempt_count: nextAttempt, last_error: null,
+    checksum_sha256: asset.sha256, updated_at: new Date().toISOString()
+  };
+  if (row?.id) {
+    await publisherDb("shorts_archives?id=eq." + encodeURIComponent(row.id), {
+      method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(payload)
+    });
+  } else {
+    await publisherDb("shorts_archives?on_conflict=asset_id%2Cdestination", {
+      method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(payload)
+    });
+  }
+  try {
+    const archived = await archiveShortToGoogleDrive({
+      jobId: String(asset.source_job_id),
+      filename: String(asset.filename),
+      video: new Blob([videoBytes], { type: "video/mp4" }),
+      metadata: asset.metadata || {}
+    });
+    await publisherDb("shorts_archives?asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive", {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        status: "archived", drive_folder_id: folderId, drive_file_id: archived.fileId,
+        drive_metadata_file_id: archived.metadataFileId, checksum_sha256: archived.checksumSha256,
+        archived_at: new Date().toISOString(), last_error: null, updated_at: new Date().toISOString()
+      })
+    });
+    await addEvent(asset.id, "drive_archive_completed", "uploading", "archived", {
+      drive_file_id: archived.fileId, drive_metadata_file_id: archived.metadataFileId,
+      checksum_sha256: archived.checksumSha256, already_archived: archived.alreadyArchived
+    });
+    return "archived";
+  } catch (error) {
+    const message = safeError(error);
+    await publisherDb("shorts_archives?asset_id=eq." + encodeURIComponent(asset.id) + "&destination=eq.google_drive", {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ status: "failed", last_error: message, updated_at: new Date().toISOString() })
+    });
+    await addEvent(asset.id, "drive_archive_failed", "uploading", "failed", { error: message, attempt_count: nextAttempt });
+    return "failed";
+  }
+}
+
+
 async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   const jobId = String(job.id || "");
   let asset = await findAssetBySourceJob(jobId);
@@ -502,6 +561,12 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   }
   if (!asset) throw new Error("Imported asset record could not be read back");
   await addEvent(asset.id, "asset_imported", previousStatus, "received", { source_job_id: jobId, source_pipeline_run_id: run.id, sha256: hash, size_bytes: bytes.length, metadata_match_delta_ms: match.deltaMs });
+  let driveArchiveStatus: string = "disabled";
+  try { driveArchiveStatus = await archiveImportedAsset(asset, bytes); }
+  catch (error) {
+    driveArchiveStatus = "failed";
+    await addEvent(asset.id, "drive_archive_blocked", "received", "received", { error: safeError(error) });
+  }
   if (bytes.length <= TELEGRAM_VIDEO_LIMIT && env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")) {
     try {
       const sent = await sendTelegramApproval(asset);
@@ -510,12 +575,12 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
         body: JSON.stringify({ status: "pending_approval", telegram_chat_id: sent.chatId, telegram_message_id: sent.messageId, updated_at: new Date().toISOString() })
       });
       await addEvent(asset.id, "approval_requested", "received", "pending_approval", { telegram_message_id: sent.messageId });
-      return { jobId, result: "pending_approval", assetId: asset.id, runId: run.id };
+      return { jobId, result: "pending_approval", assetId: asset.id, runId: run.id, driveArchiveStatus };
     } catch (error) {
       await addEvent(asset.id, "telegram_delivery_failed", "received", "received", { error: safeError(error) });
     }
   }
-  return { jobId, result: "received", assetId: asset.id, runId: run.id };
+  return { jobId, result: "received", assetId: asset.id, runId: run.id, driveArchiveStatus };
 }
 
 async function generatorDbAll(path: string, pageSize = 1000): Promise<Row[]> {
