@@ -106,3 +106,12 @@ The Instagram publisher writes a durable idempotency record before creating a Re
 - `POST /v1/shorts/:id/publish-tiktok-native` requires unchanged Telegram approval, separate platform consent bound to the configured creator username, server authentication, `NATIVE_TIKTOK_AUTO_PUBLISH=true`, and `SHORTS_PUBLICATION_ARMED=true`. It always uses `SELF_ONLY`.
 - `POST /v1/shorts/:id/reconcile-tiktok-native` performs one bounded status check and may resume only from the provider-reported uploaded byte offset. It never starts a second publish operation and is limited to ten manual reconciliation calls.
 - Both endpoints require the provider-state migration and server-side TikTok credentials. Account label shown in Telegram comes from `TIKTOK_CREATOR_USERNAME`.
+
+
+## Native Instagram runtime endpoints
+
+- `POST /v1/shorts/:id/publish-instagram-native` requires unchanged Telegram approval, separate consent for the configured Instagram account, server authentication, `NATIVE_INSTAGRAM_AUTO_PUBLISH=true`, and `SHORTS_PUBLICATION_ARMED=true`.
+- The publisher creates a one-hour signed URL for the private Supabase MP4. The Supabase hostname must be included in `INSTAGRAM_MEDIA_HOSTS`; Meta fetches the media from that URL.
+- A durable container ID is stored before status checks. `media_publish` is called only after `FINISHED` and only after `provider_publish_started_at` is durably set.
+- `POST /v1/shorts/:id/reconcile-instagram-native` rechecks a pending container and may publish once if it has reached `FINISHED`; it never repeats an operation whose publish-start marker already exists.
+- The migration adding `provider_publish_started_at` is committed for review only and remains unapplied.
