@@ -3,6 +3,8 @@ import { publishApprovedYouTube } from "./nativeYouTubePublisher.ts";
 import { decryptPublicationSessionUri } from "./publicationSessionCrypto.ts";
 import { publicationIdempotencyKey } from "./publicationIdentity.ts";
 import { reconcileYouTubeResumableUpload } from "./youtube.ts";
+import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
+import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -324,6 +326,85 @@ async function publishApprovedAssetToNativeYouTube(asset: Row): Promise<Row> {
   return result;
 }
 
+
+function isNativeTikTokPublishingEnabled(): boolean {
+  return env("NATIVE_TIKTOK_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+}
+
+async function publishApprovedAssetToNativeTikTok(asset: Row): Promise<Row> {
+  if (!isNativeTikTokPublishingEnabled()) throw new Error("Native TikTok publishing is disabled by configuration");
+  if (asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "tiktok")) {
+    throw new Error("TikTok requires an unchanged approved asset and separate platform consent");
+  }
+  const integrationId = env("TIKTOK_INTEGRATION_ID");
+  const creatorUsername = env("TIKTOK_CREATOR_USERNAME");
+  if (!integrationId || !creatorUsername) throw new Error("TikTok integration or creator identity is not configured");
+  if (asset.platform_consents?.tiktok?.account_label !== creatorUsername) {
+    throw new Error("TikTok consent does not match the currently configured creator account");
+  }
+  const file = await downloadFromStorage(asset.storage_path);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== asset.sha256 || !isMp4(bytes)) throw new Error("Stored MP4 checksum or container validation failed");
+  const meta = asset.metadata.socialMeta as SocialMeta;
+  const result = await publishApprovedTikTok({
+    assetId: asset.id,
+    integrationId,
+    metadata: meta.tiktok,
+    video: new Blob([bytes], { type: "video/mp4" }),
+    approvalStillMatches: approvalMatchesAsset(asset),
+    platformConsentMatches: hasPlatformConsent(asset, "tiktok"),
+    creatorUsername
+  }, {
+    async findByIdempotencyKey(key) {
+      const rows = await publisherDb("shorts_publications?select=id,status,idempotency_key,provider_upload_id,provider_publish_id&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+      return rows?.[0] || null;
+    },
+    async createWriteAhead(input) {
+      const rows = await publisherDb("shorts_publications", {
+        method: "POST", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ asset_id: input.assetId, provider: "tiktok", integration_id: input.integrationId, idempotency_key: input.idempotencyKey, status: "publishing", attempt_count: 1 })
+      });
+      if (!rows?.[0]) throw new Error("TikTok write-ahead publication row was not returned");
+      return rows[0];
+    },
+    async saveEncryptedSession(id, publishId, ciphertext) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ provider_upload_id: publishId, upload_session_ciphertext: ciphertext, updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublished(id, publishId, postId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "published", provider_upload_id: publishId, provider_publish_id: postId, published_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markFailed(id, publishId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "failed", provider_upload_id: publishId, last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    },
+    async markNeedsReconciliation(id, publishId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "needs_reconciliation", ...(publishId ? { provider_upload_id: publishId } : {}), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    }
+  });
+  const nextStatus = result.status === "published" || result.status === "already_published" ? "published" : result.status === "failed" ? "failed" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
+  await addEvent(asset.id, "native_tiktok_" + result.status, "approved", nextStatus, {
+    publication_id: result.publicationId,
+    provider_publish_id: "postId" in result ? result.postId : null,
+    provider_upload_id: "publishId" in result ? result.publishId : null
+  });
+  return result;
+}
 
 async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<void> {
   if (!isPostizPublishingEnabled()) return;
