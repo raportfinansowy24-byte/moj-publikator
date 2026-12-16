@@ -945,5 +945,81 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       return json({ error: safeError(error) }, 502);
     }
   }
+  const nativeTikTokMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish-tiktok-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeTikTokMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeTikTokPublishingEnabled()) return json({ error: "Native TikTok publishing is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeTikTokMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const creator = env("TIKTOK_CREATOR_USERNAME");
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "tiktok") || !creator || asset.platform_consents?.tiktok?.account_label !== creator) {
+      return json({ error: "TikTok requires an unchanged approved asset and consent for the configured creator account" }, 409);
+    }
+    try {
+      const result = await publishApprovedAssetToNativeTikTok(asset);
+      return json({ ok: true, ...result });
+    } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+
+  const nativeTikTokReconcileMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/reconcile-tiktok-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeTikTokReconcileMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeTikTokPublishingEnabled()) return json({ error: "Native TikTok reconciliation is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=id,status,size_bytes,approved_at,approved_sha256,approved_metadata_sha256,sha256,storage_path,metadata,platform_consents,approved_by&id=eq." + encodeURIComponent(nativeTikTokReconcileMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const integrationId = env("TIKTOK_INTEGRATION_ID");
+    const creator = env("TIKTOK_CREATOR_USERNAME");
+    if (!asset || asset.status !== "approved" && asset.status !== "needs_reconciliation" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "tiktok") || !integrationId || !creator || asset.platform_consents?.tiktok?.account_label !== creator) {
+      return json({ error: "TikTok reconciliation requires unchanged approved media and matching platform consent" }, 409);
+    }
+    const key = publicationIdempotencyKey({ assetId: asset.id, provider: "tiktok", integrationId });
+    const publicationRows = await publisherDb("shorts_publications?select=id,status,provider_upload_id,provider_publish_id,upload_session_ciphertext,reconciliation_attempt_count&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+    const publication = publicationRows?.[0];
+    if (!publication) return json({ error: "No durable TikTok publication attempt exists" }, 404);
+    if (publication.status === "published") return json({ ok: true, status: "published", publishId: publication.provider_upload_id, postId: publication.provider_publish_id });
+    if (publication.status === "failed") return json({ error: "TikTok publication is terminally failed; manual review required" }, 409);
+    if (publication.status !== "needs_reconciliation" || !publication.provider_upload_id || !publication.upload_session_ciphertext) {
+      return json({ error: "TikTok publication has no reconcilable upload session" }, 409);
+    }
+    const attempts = Number(publication.reconciliation_attempt_count || 0);
+    if (attempts >= 10) return json({ error: "TikTok reconciliation limit reached; manual review required" }, 409);
+    try {
+      const uploadUrl = decryptPublicationSessionUri(publication.upload_session_ciphertext, { assetId: asset.id, provider: "tiktok", idempotencyKey: key });
+      let status = await fetchTikTokPublishStatus(publication.provider_upload_id);
+      if (status.status === "PROCESSING_UPLOAD" && status.uploadedBytes !== null && status.uploadedBytes < Number(asset.size_bytes)) {
+        const file = await downloadFromStorage(asset.storage_path);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        if (digest !== asset.sha256 || !isMp4(bytes)) return json({ error: "Stored MP4 checksum or container validation failed" }, 409);
+        const resumed = await uploadTikTokVideoChunks(uploadUrl, new Blob([bytes], { type: "video/mp4" }), status.uploadedBytes);
+        if (resumed.status === "uploaded") status = await fetchTikTokPublishStatus(publication.provider_upload_id);
+        else {
+          const reason = resumed.reason;
+          await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ reconciliation_attempt_count: attempts + 1, last_reconciled_at: new Date().toISOString(), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() }) });
+          await addEvent(asset.id, "native_tiktok_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, status: status.status, uploaded_bytes: status.uploadedBytes });
+          return json({ ok: true, status: "needs_reconciliation", reason });
+        }
+      }
+      const now = new Date().toISOString();
+      if (status.status === "PUBLISH_COMPLETE") {
+        const postId = status.postIds[0] || null;
+        await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", provider_publish_id: postId, reconciliation_attempt_count: attempts + 1, last_reconciled_at: now, last_error: null, published_at: now, updated_at: now }) });
+        await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", updated_at: now }) });
+        await addEvent(asset.id, "native_tiktok_reconciled_published", "needs_reconciliation", "published", { publication_id: publication.id, provider_upload_id: publication.provider_upload_id, provider_post_id: postId });
+        return json({ ok: true, status: "published", publishId: publication.provider_upload_id, postId });
+      }
+      if (status.status === "FAILED") {
+        const reason = status.failReason || "TikTok reported a failed publish";
+        await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", reconciliation_attempt_count: attempts + 1, last_reconciled_at: now, last_error: reason.slice(0, 240), updated_at: now }) });
+        await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: now }) });
+        await addEvent(asset.id, "native_tiktok_reconciled_failed", "needs_reconciliation", "failed", { publication_id: publication.id, reason });
+        return json({ ok: true, status: "failed", reason });
+      }
+      const reason = "TikTok processing remains " + status.status;
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ reconciliation_attempt_count: attempts + 1, last_reconciled_at: now, last_error: reason.slice(0, 240), updated_at: now }) });
+      await addEvent(asset.id, "native_tiktok_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, status: status.status, uploaded_bytes: status.uploadedBytes });
+      return json({ ok: true, status: status.status, uploadedBytes: status.uploadedBytes, reason });
+    } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
   return null;
 }
