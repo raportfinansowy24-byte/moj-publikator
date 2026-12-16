@@ -105,7 +105,7 @@ export function approvalMatchesAsset(asset: Row): boolean {
 
 export function hasPlatformConsent(asset: Row, platform: "youtube" | "tiktok" | "instagram"): boolean {
   const consent = asset.platform_consents?.[platform];
-  return Boolean(asset.status === "approved" && approvalMatchesAsset(asset)
+  return Boolean((asset.status === "approved" || asset.status === "needs_reconciliation") && approvalMatchesAsset(asset)
     && consent?.consented_at && consent?.user_id && consent.user_id === asset.approved_by);
 }
 
