@@ -43,7 +43,7 @@ test("YouTube adapter initializes resumable upload as private using existing met
 
 test("YouTube adapter rejects untrusted resumable session URLs", async () => {
   await withEnv(async () => {
-    await assert.rejects(() => uploadYouTubeResumableVideo("https://evil.example/upload/youtube/v3/videos?id=x", video), /Untrusted/);
+    await assert.rejects(() => uploadYouTubeResumableVideo("https://evil.example/upload/youtube/v3/videos?id=x", video), /not trusted/);
   });
 });
 
