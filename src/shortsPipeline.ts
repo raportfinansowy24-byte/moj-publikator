@@ -649,7 +649,7 @@ async function telegramWebhook(request: Request): Promise<Response> {
   const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(assetId) + "&limit=1");
   const asset = rows?.[0];
   if (consentMatch) {
-    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "youtube")) {
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) {
       await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw zaakceptuj niezmieniony materiał.", show_alert: true });
       return json({ ok: true });
     }
@@ -785,7 +785,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!isNativeYouTubePublishingEnabled()) return json({ error: "Native YouTube publishing is disabled by configuration" }, 423);
     const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeYoutubeMatch[1]) + "&limit=1");
     const asset = rows?.[0];
-    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "youtube")) {
       return json({ error: "Asset approval is missing or no longer matches the current MP4 and metadata" }, 409);
     }
     try {
