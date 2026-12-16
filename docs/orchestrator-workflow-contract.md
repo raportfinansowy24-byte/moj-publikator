@@ -108,4 +108,4 @@ The owner should be asked only after all of the following are true:
 
 ## Current implementation gaps
 
-This contract is not a claim that the workflow is already implemented. At the time of writing, the Google Drive adapter exists but is not wired into the asset lifecycle; the archive migration is not applied; native provider adapters and the Manus API task bridge are not implemented; generator endpoint exposure remains a release blocker. Keep the pull request in Draft until these gaps are closed and verified.
+This contract is not a claim that the workflow is already implemented. At the time of writing (2026-12-16), the Google Drive adapter is wired into the asset intake lifecycle but remains disabled by default; its archive ledger migration is not applied. Native YouTube, TikTok and Instagram provider adapters and the Manus API task bridge are not implemented; Postiz remains the runtime publishing path. The current-HEAD CI result is unverified. Generator endpoint exposure remains a release blocker. Keep the pull request in Draft until these gaps are closed and verified.
