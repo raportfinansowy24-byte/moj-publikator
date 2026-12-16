@@ -92,7 +92,7 @@ export async function startYouTubeResumableUpload(
   const location = response.headers.get("location");
   if (!location) throw new Error("YouTube did not return a resumable session URI");
   const sessionUri = trustedUploadSessionUrl("youtube", location);
-  return { sessionUri: session.toString(), privacyStatus: "private" };
+  return { sessionUri, privacyStatus: "private" };
 }
 
 export async function uploadYouTubeResumableVideo(
