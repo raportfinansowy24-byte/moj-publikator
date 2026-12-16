@@ -113,7 +113,7 @@ export function trustedUploadSessionUrl(platform: "youtube" | "tiktok", value: s
   const trusted = platform === "youtube"
     ? url.hostname === "www.googleapis.com" && url.pathname === "/upload/youtube/v3/videos" &&
       Boolean(url.searchParams.get("upload_id"))
-    : url.hostname === "open-upload.tiktokapis.com" && /^\/(?:upload|video)\/$/.test(url.pathname);
+    : ["open-upload.tiktokapis.com", "upload.us.tiktokapis.com"].includes(url.hostname) && url.pathname === "/video/" && Boolean(url.searchParams.get("upload_id")) && Boolean(url.searchParams.get("upload_token"));
   if (!trusted) throw new Error("Provider upload session URL is not trusted");
   return url.href;
 }
