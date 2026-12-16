@@ -791,6 +791,11 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       postiz_auto_publish_configured: env("POSTIZ_AUTO_PUBLISH") === "true",
       publication_armed: env("SHORTS_PUBLICATION_ARMED") === "true",
       postiz_publish_enabled: isPostizPublishingEnabled(),
+      youtube_native_enabled: isNativeYouTubePublishingEnabled(),
+      tiktok_native_enabled: isNativeTikTokPublishingEnabled(),
+      tiktok_creator_configured: Boolean(env("TIKTOK_CREATOR_USERNAME") && env("TIKTOK_ACCESS_TOKEN")),
+      instagram_native_enabled: env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true",
+      instagram_account_configured: Boolean(env("INSTAGRAM_ACCOUNT_LABEL") && env("INSTAGRAM_ACCESS_TOKEN") && env("INSTAGRAM_USER_ID")),
       scheduler_enabled: false,
       storage_bucket: BUCKET
     });
