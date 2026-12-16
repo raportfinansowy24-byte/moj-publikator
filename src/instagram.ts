@@ -6,7 +6,7 @@ const GRAPH_VERSION = (process.env.INSTAGRAM_GRAPH_API_VERSION || "v25.0").trim(
 function config() {
   const token = (process.env.INSTAGRAM_ACCESS_TOKEN || "").trim();
   const userId = (process.env.INSTAGRAM_USER_ID || "").trim();
-  if (!token || !userId || !/^\\d+$/.test(userId)) throw new Error("Instagram Graph API configuration is incomplete");
+  if (!token || !userId || !/^\d+$/.test(userId)) throw new Error("Instagram Graph API configuration is incomplete");
   return { token, userId };
 }
 
