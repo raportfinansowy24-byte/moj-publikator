@@ -39,7 +39,13 @@ test("publication session ciphertext cannot be moved to another asset/provider c
 test("publication session ciphertext rejects tampering", async () => {
   await withKey(() => {
     const envelope = encryptPublicationSessionUri(uri, context);
-    const changed = envelope.slice(0, -1) + (envelope.endsWith("A") ? "B" : "A");
+    const parts = envelope.split(".");
+    assert.equal(parts.length, 4);
+    // Mutate a meaningful authentication-tag bit; the final base64url character
+    // may contain unused padding bits and leave decoded bytes unchanged.
+    const tag = parts[2];
+    parts[2] = (tag[0] === "A" ? "B" : "A") + tag.slice(1);
+    const changed = parts.join(".");
     assert.throws(() => decryptPublicationSessionUri(changed, context));
   });
 });
