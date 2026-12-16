@@ -88,6 +88,10 @@ testCase("shorts status endpoint requires server API key and never exposes secre
     assert.equal(response?.status, 200);
     const body = await response!.json();
     assert.equal(body.scheduler_enabled, false);
+    assert.equal(body.youtube_native_enabled, false);
+    assert.equal(body.tiktok_native_enabled, false);
+    assert.equal(body.instagram_native_enabled, false);
+    assert.equal("postiz_publish_enabled" in body, false);
     const serialized = JSON.stringify(body);
     for (const secret of ["test-agent-secret", "test-telegram-secret", "test-webhook-secret"]) {
       assert.equal(serialized.includes(secret), false);
