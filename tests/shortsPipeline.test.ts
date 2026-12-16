@@ -280,3 +280,29 @@ testCase("native TikTok reconciliation endpoint requires server authentication",
     assert.equal(response?.status, 401);
   });
 });
+
+
+testCase("native Instagram publish endpoint stays locked unless both independent switches are enabled", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-secret",
+    NATIVE_INSTAGRAM_AUTO_PUBLISH: "true",
+    SHORTS_PUBLICATION_ARMED: "false",
+    SUPABASE_URL: null,
+    SUPABASE_SERVICE_ROLE_KEY: null
+  }, async () => {
+    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-instagram-native", {
+      method: "POST",
+      headers: { "x-agent-api-key": "test-agent-secret" }
+    });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 423);
+  });
+});
+
+testCase("native Instagram reconciliation endpoint requires server authentication", async () => {
+  await withEnv({ AGENT_API_KEY: "test-agent-secret" }, async () => {
+    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/reconcile-instagram-native", { method: "POST" });
+    const response = await handleShortsRequest(request, new URL(request.url));
+    assert.equal(response?.status, 401);
+  });
+});
