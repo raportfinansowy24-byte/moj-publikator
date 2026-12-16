@@ -12,6 +12,23 @@ import {
   timestampFromRunId
 } from "../src/shortsPipeline.ts";
 
+
+async function withEnv(values: Record<string, string | null>, run: () => Promise<void>) {
+  const previous = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(values)) {
+    previous.set(key, process.env[key]);
+    if (value === null) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try { await run(); }
+  finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 const socialMeta = {
   tiktok: { caption: "TikTok caption", hashtags: ["#finanse"] },
   youtubeShorts: { title: "Short title", caption: "YouTube caption", hashtags: ["#shorts"] },
