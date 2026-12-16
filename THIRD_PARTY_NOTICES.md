@@ -2,7 +2,7 @@
 
 ## Postline
 
-Selected source patterns and, where explicitly copied, code are adapted from:
+The RF24 implementation was independently authored after auditing this MIT-licensed project. No complete source module was transplanted. This notice preserves the audit trail and license terms for any small snippets or derivative portions if later confirmed:
 
 - Project: https://github.com/adeel1608/social-media-scheduler
 - Copyright: Copyright (c) 2026 Adeel
