@@ -774,7 +774,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     } catch (error) { return json({ error: "Telegram approval delivery failed" }, 502); }
   }
 
-  const nativeYoutubeMatch = /^\\/v1\\/shorts\\/([0-9a-f-]{36})\\/publish-youtube-native$/.exec(url.pathname);
+  const nativeYoutubeMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish-youtube-native$/.exec(url.pathname);
   if (request.method === "POST" && nativeYoutubeMatch) {
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
     if (!isNativeYouTubePublishingEnabled()) return json({ error: "Native YouTube publishing is disabled by configuration" }, 423);
