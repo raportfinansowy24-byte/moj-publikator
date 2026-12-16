@@ -77,11 +77,11 @@ function createFetchMock() {
     }
 
     if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "youtube-test-access-token", expires_in: 3600 });
-    if (url.startsWith("https://www.googleapis.com/upload/youtube/v3/videos")) {
-      return new Response(null, { status: 200, headers: { Location: "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=youtube-session" } });
-    }
     if (url.includes("youtube-session") && method === "PUT") {
       return Response.json({ id: "youtube-video-123", status: { privacyStatus: "private" } }, { status: 201 });
+    }
+    if (url.startsWith("https://www.googleapis.com/upload/youtube/v3/videos") && method === "POST") {
+      return new Response(null, { status: 200, headers: { Location: "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=youtube-session" } });
     }
 
     if (url.endsWith("/post/publish/creator_info/query/")) {
