@@ -22,7 +22,8 @@ Existing `/v1` routes require `x-agent-api-key`.
 - `GET /v1/postiz/status` — read-only Postiz connection and integration check; no post or upload is created.
 - `POST /v1/shorts/:id/request-approval` — retry Telegram delivery for an asset still in `received` state.
 - `POST /v1/shorts/:id/publish` — legacy Postiz server-to-server publish action; only approved assets pass, and both legacy publication safety switches must be enabled.
-- `POST /v1/shorts/:id/publish-youtube-native` — native YouTube private-only publish action; requires an unchanged Telegram approval, `NATIVE_YOUTUBE_AUTO_PUBLISH=true`, `SHORTS_PUBLICATION_ARMED=true`, YouTube OAuth, `YOUTUBE_INTEGRATION_ID`, the provider-state migration, and a 32-byte `PUBLICATION_SESSION_ENCRYPTION_KEY`.
+- `POST /v1/shorts/:id/publish-youtube-native` — native YouTube private-only publish action;
+- `POST /v1/shorts/:id/reconcile-youtube-native` — authenticated, bounded, read-only status check for an ambiguous YouTube resumable upload; it never resends media bytes. requires an unchanged Telegram approval, `NATIVE_YOUTUBE_AUTO_PUBLISH=true`, `SHORTS_PUBLICATION_ARMED=true`, YouTube OAuth, `YOUTUBE_INTEGRATION_ID`, the provider-state migration, and a 32-byte `PUBLICATION_SESSION_ENCRYPTION_KEY`.
 - `POST /v1/shorts/:id/retry-publication` — legacy Postiz-only retry route. Native YouTube attempts are deliberately not replayed; ambiguous outcomes require reconciliation.
 - `POST /v1/shorts/:id/retry-archive` — authenticated retry for a failed Google Drive archive; maximum three attempts, with stored MP4 checksum revalidated before upload.
 
