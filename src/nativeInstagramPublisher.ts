@@ -76,11 +76,13 @@ export async function publishApprovedInstagramReel(input: {
   caption: string;
   approvalStillMatches: boolean;
   platformConsentMatches: boolean;
+  reconcileOnly?: boolean;
 }, persistence: Persistence, provider: Provider = defaultProvider): Promise<NativeInstagramResult> {
   if (!input.approvalStillMatches) throw new Error("Instagram publication requires an unchanged approved MP4 and metadata");
   if (!input.platformConsentMatches) throw new Error("Instagram publication requires explicit per-platform consent from the approver");
   const key = publicationIdempotencyKey({ assetId: input.assetId, provider: "instagram", integrationId: input.integrationId });
   const existing = await persistence.findByIdempotencyKey(key);
+  if (!existing && input.reconcileOnly) throw new Error("No existing Instagram publication attempt is available to reconcile");
   if (existing) {
     if (existing.status === "published") {
       return {
