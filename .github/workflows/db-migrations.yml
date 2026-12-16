@@ -1,0 +1,107 @@
+name: Publisher database migration checks
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publisher-db-migrations-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  migrations:
+    name: Apply publisher migrations to isolated PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rf24_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rf24_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Prepare minimal Supabase storage and roles
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d rf24_test -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin bypassrls;
+          create schema storage;
+          create table storage.buckets (
+            id text primary key,
+            name text not null,
+            public boolean not null default false,
+            file_size_limit bigint,
+            allowed_mime_types text[]
+          );
+          SQL
+      - name: Apply publisher migrations in order
+        env:
+          PGPASSWORD: postgres
+        run: |
+          for migration in \
+            supabase/migrations/20261212010000_create_shorts_publisher.sql \
+            supabase/migrations/20261213010000_create_shorts_archives.sql \
+            supabase/migrations/20261216010000_add_provider_publication_state.sql \
+            supabase/migrations/20261217010000_add_platform_consents.sql \
+            supabase/migrations/20261218010000_add_provider_publish_started_at.sql \
+            supabase/migrations/20261219010000_scope_publication_unique_to_provider.sql
+          do
+            echo "Applying $migration"
+            psql -h localhost -U postgres -d rf24_test -v ON_ERROR_STOP=1 -f "$migration"
+          done
+      - name: Verify schema, constraints and RLS
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d rf24_test -v ON_ERROR_STOP=1 <<'SQL'
+          do $$
+          begin
+            if not exists (select 1 from information_schema.columns where table_schema='public' and table_name='shorts_assets' and column_name='platform_consents') then
+              raise exception 'platform_consents column missing';
+            end if;
+            if not exists (select 1 from information_schema.columns where table_schema='public' and table_name='shorts_publications' and column_name='upload_session_ciphertext') then
+              raise exception 'upload_session_ciphertext column missing';
+            end if;
+            if not exists (select 1 from information_schema.columns where table_schema='public' and table_name='shorts_publications' and column_name='provider_publish_started_at') then
+              raise exception 'provider_publish_started_at column missing';
+            end if;
+            if not exists (select 1 from pg_indexes where schemaname='public' and indexname='shorts_publications_asset_provider_integration_uidx') then
+              raise exception 'provider-scoped unique index missing';
+            end if;
+            if not exists (select 1 from pg_class where relname='shorts_assets' and relrowsecurity) then
+              raise exception 'shorts_assets RLS is not enabled';
+            end if;
+          end $$;
+          insert into public.shorts_assets (source_job_id, metadata, status)
+          values ('migration-e2e-job', '{"socialMeta":{}}'::jsonb, 'approved');
+          insert into public.shorts_publications (asset_id, provider, integration_id, idempotency_key, status)
+          select id, 'youtube', 'same-account-key', 'migration-e2e-youtube', 'publishing'
+          from public.shorts_assets where source_job_id='migration-e2e-job';
+          insert into public.shorts_publications (asset_id, provider, integration_id, idempotency_key, status)
+          select id, 'tiktok', 'same-account-key', 'migration-e2e-tiktok', 'publishing'
+          from public.shorts_assets where source_job_id='migration-e2e-job';
+          SQL
