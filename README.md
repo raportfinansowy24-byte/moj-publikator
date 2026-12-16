@@ -21,8 +21,9 @@ Existing `/v1` routes require `x-agent-api-key`.
 - `POST /v1/telegram/register` — explicitly registers the webhook when called; it is not called automatically.
 - `GET /v1/postiz/status` — read-only Postiz connection and integration check; no post or upload is created.
 - `POST /v1/shorts/:id/request-approval` — retry Telegram delivery for an asset still in `received` state.
-- `POST /v1/shorts/:id/publish` — explicit server-to-server publish action; only approved assets pass, and both publication safety switches must be enabled.
-- `POST /v1/shorts/:id/retry-publication` — legacy Postiz-only retry route; native provider replacement remains pending.
+- `POST /v1/shorts/:id/publish` — legacy Postiz server-to-server publish action; only approved assets pass, and both legacy publication safety switches must be enabled.
+- `POST /v1/shorts/:id/publish-youtube-native` — native YouTube private-only publish action; requires an unchanged Telegram approval, `NATIVE_YOUTUBE_AUTO_PUBLISH=true`, `SHORTS_PUBLICATION_ARMED=true`, YouTube OAuth, `YOUTUBE_INTEGRATION_ID`, the provider-state migration, and a 32-byte `PUBLICATION_SESSION_ENCRYPTION_KEY`.
+- `POST /v1/shorts/:id/retry-publication` — legacy Postiz-only retry route. Native YouTube attempts are deliberately not replayed; ambiguous outcomes require reconciliation.
 - `POST /v1/shorts/:id/retry-archive` — authenticated retry for a failed Google Drive archive; maximum three attempts, with stored MP4 checksum revalidated before upload.
 
 There is no scheduler or background polling loop. `/v1/shorts/sync` is manual until scheduling is separately approved.
@@ -47,8 +48,9 @@ The server-side adapter in `src/googleDrive.ts` archives the original MP4 and a 
 - The generator database credential is held only in `GENERATOR_SUPABASE_SERVICE_ROLE_KEY`. The code uses it only for read requests to the generator's Supabase REST API.
 - Publisher state and video files use the existing Social Listening Supabase project and a private `rf24-shorts` Storage bucket.
 - Telegram webhook requires `TELEGRAM_WEBHOOK_SECRET`; approval is bound to both `TELEGRAM_CHAT_ID` and `TELEGRAM_APPROVER_USER_ID`.
-- Postiz publishing requires both `POSTIZ_AUTO_PUBLISH=true` and `SHORTS_PUBLICATION_ARMED=true`. Both default to false.
+- Legacy Postiz publishing requires both `POSTIZ_AUTO_PUBLISH=true` and `SHORTS_PUBLICATION_ARMED=true`. Both default to false. Native YouTube uses the separate `NATIVE_YOUTUBE_AUTO_PUBLISH=true` switch plus the same arming flag; both are false by default.
 - Telegram approval only records `approved`; it never publishes automatically. A separate explicit `POST /v1/shorts/:id/publish` call is required, and both switches must be on. A test approval click alone therefore cannot create a public post.
+- Native YouTube creates its durable idempotency row before provider calls, persists the resumable session URI only as AES-256-GCM ciphertext before uploading video bytes, and records the provider video ID only after YouTube confirms a private upload. Existing attempts, including ambiguous ones, are never replayed automatically. The native endpoint remains disabled unless both independent switches are enabled.
 - A Postiz post-creation request with an uncertain result is marked `needs_reconciliation`; it is never retried automatically. One manual retry is allowed only for a confirmed failure before post creation, with an unchanged integration set and a hard limit of two attempts total.
 - No secrets are committed or returned by status endpoints.
 
@@ -58,7 +60,7 @@ Review `supabase/migrations/20261212010000_create_shorts_publisher.sql`. It adds
 
 ## Environment
 
-See `.env.example`. Required server-side credentials include the publisher Supabase service role, generator Supabase service role, API key and Telegram bot credentials. Google Drive OAuth credentials are required only when archive is enabled. Legacy Postiz credentials remain temporarily for the current publisher implementation and will be removed after native adapters are verified. Never expose them in frontend code.
+See `.env.example`. Required server-side credentials include the publisher Supabase service role, generator Supabase service role, API key and Telegram bot credentials. Google Drive OAuth credentials are required only when archive is enabled. Native YouTube additionally requires `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN`, `YOUTUBE_INTEGRATION_ID`, and `PUBLICATION_SESSION_ENCRYPTION_KEY`. TikTok and Instagram native adapters are not yet implemented. Legacy Postiz credentials remain temporarily for the current publisher implementation and will be removed after native adapters are verified. Never expose them in frontend code.
 
 ## Checks
 
