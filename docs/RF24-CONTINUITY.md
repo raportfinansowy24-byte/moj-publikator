@@ -1,6 +1,6 @@
 # RF24 Shorts — durable project handoff
 
-Last updated: 2026-12-13 (UTC)
+Last updated: 2026-12-16 (UTC)
 
 This file is the continuity record for the RF24 Shorts publisher work. GitHub is the durable project record; ChatGPT conversation memory and external task pages are not substitutes for this file.
 
@@ -23,7 +23,7 @@ Publisher repository: https://github.com/raportfinansowy24-byte/moj-publikator
 Tracking issue: https://github.com/raportfinansowy24-byte/moj-publikator/issues/3  
 PR: https://github.com/raportfinansowy24-byte/moj-publikator/pull/4  
 Working branch: `feat/native-publishing-drive-archive`  
-Last recorded PR head: `c7a131264d806b0a87fd432daecb9bae7d529e1f`  
+Last recorded PR head: `a79c8703bf6727f9027273f466484a878ce30591`  
 PR state at last check: open Draft; do not merge until implementation and review are complete.
 
 ## Implemented on the PR branch (not yet production)
@@ -35,14 +35,16 @@ PR state at last check: open Draft; do not merge until implementation and review
 - Approval bound to exact media and metadata checksums; publication gate rejects changed assets/metadata after approval.
 - Tests for approval checksum binding.
 - Native publishing contract and orchestrator workflow contract documentation.
+- GitHub Actions test workflow added; current-HEAD result still unverified.
 
-Earlier CI was green for code commit `8219f999ab42a1c00362672f2f07768191710264`. The later README-only commit `c7a131264d806b0a87fd432daecb9bae7d529e1f` still requires an explicit CI status check.
+Earlier CI was green for code commit `8219f999ab42a1c00362672f2f07768191710264`. A GitHub Actions workflow (`.github/workflows/ci.yml`) now runs `npm test` on Node 22 for PRs and pushes to feature branches. No workflow run has yet been returned for the latest HEAD `a79c8703bf6727f9027273f466484a878ce30591`; CI is therefore unverified for the current candidate.
 
 ## Not implemented / release blockers
 
-- Native YouTube, TikTok, and Instagram publishing adapters are not complete.
+- Native YouTube, TikTok, and Instagram publishing adapters are not implemented; runtime publication still uses Postiz.
 - Manus API task bridge/orchestrator is not implemented or verified.
 - Postiz implementation still exists in the codebase; replacement is incomplete.
+- Google Drive archive is wired into intake but remains disabled by default; archive ledger migration is still unapplied.
 - Publisher Supabase migration `20261212010000_create_shorts_publisher.sql` and archive migration `20261213010000_create_shorts_archives.sql` were not applied at last verification.
 - Publisher tables `shorts_assets`, `shorts_events`, `shorts_publications` and bucket `rf24-shorts` were absent at last verification.
 - Generator Supabase had 11 completed jobs and 4 failed; 20 of 63 pipeline runs had valid `plan.socialMeta`. No verified production transfer to publisher.
@@ -76,7 +78,7 @@ A Manus task was created using the connected account `Railway Bankier Flow Studi
 - URL: https://manus.im/app/cjJXYYDxN9BTSirsMdRaK2
 - Purpose: verify Manus API/task capabilities, GitHub repository permissions, branch/commit/PR ability, and callback/webhook options.
 - Last observed status: RUNNING (2026-12-13).
-- The available ChatGPT Manus connector currently exposes slide, website, mobile-app, video, and research task starters. No general coding task create/send-message/status API was visible in the tool catalogue. This does not prove the Manus account lacks those capabilities; await the task's findings and verify actual permissions.
+- The available ChatGPT Manus connector currently exposes slide, website, mobile-app, video, and research task starters. No general coding task create/send-message/status API is available in the current tool catalogue. The previously recorded RUNNING status has not been independently re-verified in this session; do not treat it as current evidence.
 
 ## Architecture / operating model
 
