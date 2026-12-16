@@ -94,3 +94,8 @@ Telegram content approval and platform publishing consent are separate decisions
 ## Durable TikTok publication helper
 
 The TikTok publisher creates a write-ahead idempotency record before the API call, fetches fresh creator info, requires the platform-specific Telegram consent, and restricts Direct Post to `SELF_ONLY`. It encrypts the signed upload URL and stores the TikTok publish ID before sending MP4 chunks. It does not replay existing attempts. The status reader is bounded; resumable uploads are only resumed from provider-confirmed aligned byte offsets. Runtime route wiring and automated reconciliation remain separate work.
+
+
+## Durable Instagram Reels publisher helper
+
+The Instagram publisher writes a durable idempotency record before creating a Reels container, stores the returned container ID before further provider operations, and only calls `media_publish` after a fresh status read confirms `FINISHED`. It requires the separate Telegram platform consent and a short-lived public HTTPS video URL on a server allowlisted host. It does not create another container for an existing ambiguous attempt. Runtime wiring and signed-URL creation remain separate work.
