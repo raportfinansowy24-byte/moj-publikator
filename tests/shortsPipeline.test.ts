@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { handleShortsRequest } from "../src/shortsPipeline.ts";
 import {
   approvalMatchesAsset,
+  hasPlatformConsent,
   buildPostizSettings,
   canRetryPublication,
   findPostizPostResult,
@@ -230,4 +231,26 @@ testCase("native YouTube reconciliation endpoint requires server authentication"
     const response = await handleShortsRequest(request, new URL(request.url));
     assert.equal(response?.status, 401);
   });
+});
+
+
+testCase("platform consent is separate, platform-specific, and bound to the approver", () => {
+  const metadata = { socialMeta, scriptTitle: "Reviewed title" };
+  const digest = createHash("sha256").update(JSON.stringify(metadata)).digest("hex");
+  const asset = {
+    status: "approved",
+    approved_by: "telegram-user-1",
+    approved_at: "2026-12-16T00:00:00.000Z",
+    approved_sha256: "a".repeat(64),
+    sha256: "a".repeat(64),
+    approved_metadata_sha256: digest,
+    metadata,
+    platform_consents: {
+      youtube: { consented_at: "2026-12-16T00:01:00.000Z", user_id: "telegram-user-1", privacy_level: "private" }
+    }
+  };
+  assert.equal(hasPlatformConsent(asset, "youtube"), true);
+  assert.equal(hasPlatformConsent(asset, "tiktok"), false);
+  assert.equal(hasPlatformConsent({ ...asset, platform_consents: { youtube: { consented_at: "x", user_id: "other" } } }, "youtube"), false);
+  assert.equal(hasPlatformConsent({ ...asset, status: "rejected" }, "youtube"), false);
 });
