@@ -5,12 +5,8 @@ import { handleShortsRequest } from "../src/shortsPipeline.ts";
 import {
   approvalMatchesAsset,
   hasPlatformConsent,
-  buildPostizSettings,
-  canRetryPublication,
-  findPostizPostResult,
   findUniquePipelineRun,
   isMp4,
-  isPostizPublishingEnabled,
   isSocialMeta,
   timestampFromJobId,
   timestampFromRunId
@@ -21,14 +17,6 @@ const socialMeta = {
   youtubeShorts: { title: "Short title", caption: "YouTube caption", hashtags: ["#shorts"] },
   instagramReels: { caption: "Reels caption", hashtags: ["#reels"] }
 };
-
-testCase("publisher requires both independent publication switches", () => {
-  assert.equal(isPostizPublishingEnabled("", ""), false);
-  assert.equal(isPostizPublishingEnabled("true", ""), false);
-  assert.equal(isPostizPublishingEnabled("", "true"), false);
-  assert.equal(isPostizPublishingEnabled("TRUE", "true"), false);
-  assert.equal(isPostizPublishingEnabled("true", "true"), true);
-});
 
 testCase("source job and pipeline run timestamps are parsed strictly", () => {
   assert.equal(timestampFromJobId("stock_script-1797031515707-07zj"), 1797031515707);
@@ -79,59 +67,6 @@ testCase("MP4 validation checks the ISO BMFF ftyp marker and file size", () => {
   assert.equal(isMp4(new Uint8Array(8)), false);
 });
 
-testCase("Postiz provider settings meet platform-required schemas without regenerating copy", () => {
-  const youtube = buildPostizSettings("youtube", socialMeta);
-  assert.equal(youtube.__type, "youtube");
-  assert.equal(youtube.title, socialMeta.youtubeShorts.title);
-  assert.equal(youtube.type, "public");
-  assert.equal(youtube.made_with_ai, true);
-
-  const tiktok = buildPostizSettings("tiktok", socialMeta);
-  assert.equal(tiktok.__type, "tiktok");
-  assert.equal(tiktok.privacy_level, "PUBLIC_TO_EVERYONE");
-  assert.equal(tiktok.content_posting_method, "DIRECT_POST");
-  assert.equal(tiktok.video_made_with_ai, true);
-
-  const instagram = buildPostizSettings("instagram", socialMeta);
-  assert.equal(instagram.__type, "instagram");
-  assert.equal(instagram.post_type, "post");
-  assert.equal(instagram.made_with_ai, true);
-});
-
-testCase("publication retry is limited to one confirmed failed pre-post attempt", () => {
-  assert.equal(canRetryPublication([{ status: "failed", attempt_count: 1, postiz_post_id: null }]), true);
-  assert.equal(canRetryPublication([{ status: "failed", attempt_count: 2, postiz_post_id: null }]), false);
-  assert.equal(canRetryPublication([{ status: "needs_reconciliation", attempt_count: 1, postiz_post_id: null }]), false);
-  assert.equal(canRetryPublication([{ status: "failed", attempt_count: 1, postiz_post_id: "post-123" }]), false);
-  assert.equal(canRetryPublication([]), false);
-});
-
-testCase("Postiz results match both documented string and legacy object integration shapes", () => {
-  const rows = [
-    { integration: "youtube-integration", postId: "post-youtube" },
-    { integration: { id: "tiktok-integration" }, postId: "post-tiktok" }
-  ];
-  assert.equal(findPostizPostResult(rows, "youtube-integration")?.postId, "post-youtube");
-  assert.equal(findPostizPostResult(rows, "tiktok-integration")?.postId, "post-tiktok");
-  assert.equal(findPostizPostResult(rows, "missing"), null);
-});
-
-async function withEnv(values: Record<string, string | null>, run: () => Promise<void>) {
-  const previous = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(values)) {
-    previous.set(key, process.env[key]);
-    if (value === null) delete process.env[key];
-    else process.env[key] = value;
-  }
-  try { await run(); }
-  finally {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
 testCase("shorts status endpoint requires server API key and never exposes secret values", async () => {
   await withEnv({
     AGENT_API_KEY: "test-agent-secret",
@@ -140,8 +75,6 @@ testCase("shorts status endpoint requires server API key and never exposes secre
     GENERATOR_SUPABASE_SERVICE_ROLE_KEY: null,
     TELEGRAM_BOT_TOKEN: "test-telegram-secret",
     TELEGRAM_WEBHOOK_SECRET: "test-webhook-secret",
-    POSTIZ_API_KEY: "test-postiz-secret",
-    POSTIZ_AUTO_PUBLISH: null,
     SHORTS_PUBLICATION_ARMED: null
   }, async () => {
     const unauthorized = new Request("https://publisher.test/v1/shorts/status");
@@ -155,26 +88,10 @@ testCase("shorts status endpoint requires server API key and never exposes secre
     assert.equal(response?.status, 200);
     const body = await response!.json();
     assert.equal(body.scheduler_enabled, false);
-    assert.equal(body.postiz_publish_enabled, false);
     const serialized = JSON.stringify(body);
-    for (const secret of ["test-agent-secret", "test-telegram-secret", "test-webhook-secret", "test-postiz-secret"]) {
+    for (const secret of ["test-agent-secret", "test-telegram-secret", "test-webhook-secret"]) {
       assert.equal(serialized.includes(secret), false);
     }
-  });
-});
-
-testCase("public publishing endpoint stays locked unless both independent switches are enabled", async () => {
-  await withEnv({
-    AGENT_API_KEY: "test-agent-secret",
-    POSTIZ_AUTO_PUBLISH: "true",
-    SHORTS_PUBLICATION_ARMED: "false"
-  }, async () => {
-    const request = new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish", {
-      method: "POST",
-      headers: { "x-agent-api-key": "test-agent-secret" }
-    });
-    const response = await handleShortsRequest(request, new URL(request.url));
-    assert.equal(response?.status, 423);
   });
 });
 
