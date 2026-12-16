@@ -483,7 +483,7 @@ async function publishApprovedAssetToNativeInstagram(asset: Row, reconcileOnly =
     async markPublishStarted(id, containerId) {
       await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
         method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ provider_container_id: containerId, provider_publish_started_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        body: JSON.stringify({ status: "publishing", provider_container_id: containerId, provider_publish_started_at: new Date().toISOString(), updated_at: new Date().toISOString() })
       });
     },
     async markPublished(id, containerId, mediaId) {
