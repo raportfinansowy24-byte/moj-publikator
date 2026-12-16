@@ -21,15 +21,15 @@ Decyzja: adaptacja wybranych komponentów Postline; bez wymiany całej aplikacji
 | Akceptacja | Telegram approve/reject, kontrola approvera | Właściciel zatwierdza w aplikacji | Zachować Telegram |
 | Archiwum | Google Drive, checksumy, sidecar JSON | UploadThing + retencja | Zachować Google Drive |
 | Baza | Istniejący projekt Supabase RF24 | Rozbudowany schemat Postline | Zachować bazę RF24 i jej model |
-| Publikacja | Obecnie Postiz; YouTube adapter wstępny, niewpięty | Adaptery oficjalnych API 3 platform | Przenieść/adaptować adaptery |
-| Idempotencja | Helper i migracja provider-state, jeszcze niepodłączone | Stabilne klucze i trwały stan targetów | Przenieść wzorce; podłączyć do tabel RF24 |
-| Retry / reconciliation | Ograniczony retry Postiz; helpery provider state | Brak automatycznego retry publish; ambiguous -> needs_review | Przenieść model bezpieczeństwa |
+| Publikacja | Native YouTube/TikTok/Instagram adapters and runtime endpoints implemented; Postiz removed | Official platform API adapters | Independently implemented RF24 adapters informed by audited patterns |
+| Idempotencja | Durable provider-state and idempotency integrated into native runtime | Stable target keys and durable state | Implemented against RF24 shorts_publications |
+| Retry / reconciliation | Bounded provider reconciliation; no blind replay after ambiguous publish | No automatic retry of ambiguous final publish | Implemented with provider-specific state gates |
 | Harmonogram | Brak; sync ręczny | Cloudflare Cron + Queues | Nie przenosić/nie aktywować |
 | Sekrety | Railway server-side env | Worker secrets | Zachować Railway secrets |
 
 ## 3. Moduły do wykorzystania
 
-### A. Adaptować z Postline
+### A. Wzorce przeanalizowane i zaadaptowane niezależnie
 
 1. `packages/platforms/src/youtube.ts` — OAuth, walidacja, resumable upload, polling, statusy i rozróżnienie błędów.
 2. `packages/platforms/src/tiktok.ts` — OAuth, Direct Post, upload i polling; respektować creator privacy options oraz audyt aplikacji.
@@ -71,8 +71,8 @@ Decyzja: adaptacja wybranych komponentów Postline; bez wymiany całej aplikacji
 3. Dodać TikTok adapter i testy kontraktowe.
 4. Dodać Instagram Reels adapter i testy kontenera/publikacji/reconciliation.
 5. Zintegrować wszystkie trzy z tabelą `shorts_publications`; rozdzielić status per provider; nie wykonywać niejednoznacznych retry.
-6. Dopiero po testach usunąć runtime Postiz.
-7. Pozostawić harmonogram wyłączony i publikację nieuzbrojoną. PR pozostaje Draft.
+6. Legacy Postiz runtime has now been removed; obsolete Railway variables remain unused and are not read by the application.
+7. Keep schedules disabled and publishing switches false until isolated database and provider tests are complete.
 
 ## 6. Granice zgody
 
