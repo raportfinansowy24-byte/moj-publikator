@@ -89,3 +89,8 @@ The publisher can archive the original imported MP4 and the exact existing metad
 ## Per-platform consent
 
 Telegram content approval and platform publishing consent are separate decisions. After approving a Shorts asset, the authorized approver receives separate consent actions for YouTube (private), TikTok (private), and Instagram. Each consent is stored in `shorts_assets.platform_consents` with timestamp and Telegram user ID; it does not trigger publication. Native YouTube runtime requires its own platform consent in addition to the unchanged approval checks and both server-side safety switches. The `20261217010000_add_platform_consents.sql` migration is committed for review only and has not been applied.
+
+
+## Durable Instagram Reels publisher helper
+
+The Instagram publisher writes a durable idempotency record before creating a Reels container, stores the returned container ID before further provider operations, and only calls `media_publish` after a fresh status read confirms `FINISHED`. It requires the separate Telegram platform consent and a short-lived public HTTPS video URL on a server allowlisted host. It does not create another container for an existing ambiguous attempt. Runtime wiring and signed-URL creation remain separate work.
