@@ -167,7 +167,7 @@ test("E2E: approved Short publishes privately to YouTube and TikTok and through 
         assert.equal(response?.status, 200, platform + " endpoint response");
         const result = await response!.json();
         assert.equal(result.ok, true, platform + " publish result");
-        assert.equal(result.status, "published", platform + " publication status");
+        assert.equal(result.status, "published", platform + " publication status: " + JSON.stringify(result));
       }
       assert.equal(mock.calls.some((call) => call.url.toLowerCase().includes("postiz")), false);
       assert.equal(mock.calls.some((call) => call.url.includes("youtube-session") && call.method === "PUT"), true);
