@@ -3,6 +3,9 @@ import { publishApprovedYouTube } from "./nativeYouTubePublisher.ts";
 import { decryptPublicationSessionUri } from "./publicationSessionCrypto.ts";
 import { publicationIdempotencyKey } from "./publicationIdentity.ts";
 import { reconcileYouTubeResumableUpload } from "./youtube.ts";
+import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
+import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
+import { publishApprovedInstagramReel } from "./nativeInstagramPublisher.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -103,7 +106,7 @@ export function approvalMatchesAsset(asset: Row): boolean {
 
 export function hasPlatformConsent(asset: Row, platform: "youtube" | "tiktok" | "instagram"): boolean {
   const consent = asset.platform_consents?.[platform];
-  return Boolean(asset.status === "approved" && approvalMatchesAsset(asset)
+  return Boolean((asset.status === "approved" || asset.status === "needs_reconciliation") && approvalMatchesAsset(asset)
     && consent?.consented_at && consent?.user_id && consent.user_id === asset.approved_by);
 }
 
@@ -324,6 +327,196 @@ async function publishApprovedAssetToNativeYouTube(asset: Row): Promise<Row> {
   return result;
 }
 
+
+function isNativeTikTokPublishingEnabled(): boolean {
+  return env("NATIVE_TIKTOK_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+}
+
+async function publishApprovedAssetToNativeTikTok(asset: Row): Promise<Row> {
+  if (!isNativeTikTokPublishingEnabled()) throw new Error("Native TikTok publishing is disabled by configuration");
+  if (asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "tiktok")) {
+    throw new Error("TikTok requires an unchanged approved asset and separate platform consent");
+  }
+  const integrationId = env("TIKTOK_INTEGRATION_ID");
+  const creatorUsername = env("TIKTOK_CREATOR_USERNAME");
+  if (!integrationId || !creatorUsername) throw new Error("TikTok integration or creator identity is not configured");
+  if (asset.platform_consents?.tiktok?.account_label !== creatorUsername) {
+    throw new Error("TikTok consent does not match the currently configured creator account");
+  }
+  const file = await downloadFromStorage(asset.storage_path);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== asset.sha256 || !isMp4(bytes)) throw new Error("Stored MP4 checksum or container validation failed");
+  const meta = asset.metadata.socialMeta as SocialMeta;
+  const result = await publishApprovedTikTok({
+    assetId: asset.id,
+    integrationId,
+    metadata: meta.tiktok,
+    video: new Blob([bytes], { type: "video/mp4" }),
+    approvalStillMatches: approvalMatchesAsset(asset),
+    platformConsentMatches: hasPlatformConsent(asset, "tiktok"),
+    creatorUsername
+  }, {
+    async findByIdempotencyKey(key) {
+      const rows = await publisherDb("shorts_publications?select=id,status,idempotency_key,provider_upload_id,provider_publish_id&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+      return rows?.[0] || null;
+    },
+    async createWriteAhead(input) {
+      const rows = await publisherDb("shorts_publications", {
+        method: "POST", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ asset_id: input.assetId, provider: "tiktok", integration_id: input.integrationId, idempotency_key: input.idempotencyKey, status: "publishing", attempt_count: 1 })
+      });
+      if (!rows?.[0]) throw new Error("TikTok write-ahead publication row was not returned");
+      return rows[0];
+    },
+    async saveEncryptedSession(id, publishId, ciphertext) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ provider_upload_id: publishId, upload_session_ciphertext: ciphertext, updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublished(id, publishId, postId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "published", provider_upload_id: publishId, provider_publish_id: postId, published_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markFailed(id, publishId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "failed", provider_upload_id: publishId, last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    },
+    async markNeedsReconciliation(id, publishId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "needs_reconciliation", ...(publishId ? { provider_upload_id: publishId } : {}), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    }
+  });
+  const nextStatus = result.status === "published" || result.status === "already_published" ? "published" : result.status === "failed" ? "failed" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
+  await addEvent(asset.id, "native_tiktok_" + result.status, "approved", nextStatus, {
+    publication_id: result.publicationId,
+    provider_publish_id: "postId" in result ? result.postId : null,
+    provider_upload_id: "publishId" in result ? result.publishId : null
+  });
+  return result;
+}
+
+function isNativeInstagramPublishingEnabled(): boolean {
+  return env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+}
+
+async function createInstagramSignedMediaUrl(asset: Row): Promise<string> {
+  const { url, key } = publisherDbConfig();
+  if (!asset.storage_path || !asset.sha256) throw new Error("Approved Instagram asset has no private storage object");
+  const safePath = String(asset.storage_path).split("/").map(encodeURIComponent).join("/");
+  const response = await fetch(url + "/storage/v1/object/sign/" + BUCKET + "/" + safePath, {
+    method: "POST",
+    headers: { apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify({ expiresIn: 3600 }),
+    signal: AbortSignal.timeout(20_000)
+  });
+  const body = await response.text();
+  if (!response.ok) throw new Error("Instagram signed media URL creation failed (" + response.status + ")");
+  const parsed = body ? JSON.parse(body) : {};
+  if (typeof parsed.signedURL !== "string" || !parsed.signedURL) throw new Error("Supabase did not return a signed media URL");
+  const signedUrl = parsed.signedURL.startsWith("https://")
+    ? parsed.signedURL
+    : url + "/storage/v1" + (parsed.signedURL.startsWith("/") ? parsed.signedURL : "/" + parsed.signedURL);
+  const signed = new URL(signedUrl);
+  const supabaseHost = new URL(url).hostname.toLowerCase();
+  const allowlist = env("INSTAGRAM_MEDIA_HOSTS").split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+  if (signed.protocol !== "https:" || signed.hostname.toLowerCase() !== supabaseHost || !allowlist.includes(supabaseHost) || signed.username || signed.password || signed.port || signed.hash) {
+    throw new Error("Instagram signed media URL does not satisfy the HTTPS host allowlist");
+  }
+  return signed.href;
+}
+
+async function publishApprovedAssetToNativeInstagram(asset: Row, reconcileOnly = false): Promise<Row> {
+  if (!isNativeInstagramPublishingEnabled()) throw new Error("Native Instagram publishing is disabled by configuration");
+  if ((!reconcileOnly && asset.status !== "approved") || (reconcileOnly && asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram")) {
+    throw new Error("Instagram requires an unchanged approved asset and separate platform consent");
+  }
+  const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
+  const integrationId = env("INSTAGRAM_INTEGRATION_ID") || env("INSTAGRAM_USER_ID");
+  if (!accountLabel || !integrationId || asset.platform_consents?.instagram?.account_label !== accountLabel) {
+    throw new Error("Instagram consent does not match the configured account");
+  }
+  const file = await downloadFromStorage(asset.storage_path);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== asset.sha256 || !isMp4(bytes)) throw new Error("Stored MP4 checksum or container validation failed");
+  const videoUrl = await createInstagramSignedMediaUrl(asset);
+  const meta = asset.metadata.socialMeta as SocialMeta;
+  const result = await publishApprovedInstagramReel({
+    assetId: asset.id,
+    integrationId,
+    videoUrl,
+    caption: socialCaption(meta, "instagram"),
+    approvalStillMatches: approvalMatchesAsset(asset),
+    platformConsentMatches: hasPlatformConsent(asset, "instagram"),
+    reconcileOnly
+  }, {
+    async findByIdempotencyKey(key) {
+      const rows = await publisherDb("shorts_publications?select=id,status,idempotency_key,provider_container_id,provider_publish_id,provider_publish_started_at&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+      return rows?.[0] || null;
+    },
+    async createWriteAhead(input) {
+      const rows = await publisherDb("shorts_publications", {
+        method: "POST", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ asset_id: input.assetId, provider: "instagram", integration_id: input.integrationId, idempotency_key: input.idempotencyKey, status: "publishing", attempt_count: 1 })
+      });
+      if (!rows?.[0]) throw new Error("Instagram write-ahead publication row was not returned");
+      return rows[0];
+    },
+    async saveContainer(id, containerId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ provider_container_id: containerId, updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublishStarted(id, containerId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "publishing", provider_container_id: containerId, provider_publish_started_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markPublished(id, containerId, mediaId) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "published", provider_container_id: containerId, provider_publish_id: mediaId, published_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+      });
+    },
+    async markFailed(id, containerId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "failed", provider_container_id: containerId, last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    },
+    async markNeedsReconciliation(id, containerId, reason) {
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "needs_reconciliation", ...(containerId ? { provider_container_id: containerId } : {}), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() })
+      });
+    }
+  });
+  const nextStatus = result.status === "published" || result.status === "already_published" ? "published" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
+    method: "PATCH", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
+  await addEvent(asset.id, "native_instagram_" + result.status, "approved", nextStatus, {
+    publication_id: result.publicationId,
+    provider_container_id: result.containerId,
+    provider_media_id: "mediaId" in result ? result.mediaId : null
+  });
+  return result;
+}
 
 async function publishApprovedAsset(asset: Row, allowOneRetry = false): Promise<void> {
   if (!isPostizPublishingEnabled()) return;
@@ -649,12 +842,23 @@ async function telegramWebhook(request: Request): Promise<Response> {
   const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(assetId) + "&limit=1");
   const asset = rows?.[0];
   if (consentMatch) {
-    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "youtube")) {
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) {
       await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw zaakceptuj niezmieniony materiał.", show_alert: true });
       return json({ ok: true });
     }
+    const accountLabel = provider === "youtube"
+      ? (env("YOUTUBE_CHANNEL_LABEL") || "YouTube")
+      : provider === "tiktok"
+        ? env("TIKTOK_CREATOR_USERNAME")
+        : env("INSTAGRAM_ACCOUNT_LABEL");
+    if (!accountLabel) {
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Najpierw skonfiguruj nazwę konta dla tej platformy.", show_alert: true });
+      return json({ ok: true });
+    }
     const now = new Date().toISOString();
-    const consents = { ...(asset.platform_consents || {}), [provider as string]: { consented_at: now, user_id: senderId, privacy_level: "private" } };
+    const consents = { ...(asset.platform_consents || {}), [provider as string]: {
+      consented_at: now, user_id: senderId, account_label: accountLabel, privacy_level: "private"
+    } };
     await publisherDb("shorts_assets?id=eq." + encodeURIComponent(assetId), {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ platform_consents: consents, updated_at: now })
@@ -681,7 +885,7 @@ async function telegramWebhook(request: Request): Promise<Response> {
     reply_markup: next === "approved" ? { inline_keyboard: [
       [{ text: "Zgoda YouTube (prywatnie)", callback_data: "rf24:consent:youtube:" + assetId }],
       [{ text: "Zgoda TikTok (prywatnie)", callback_data: "rf24:consent:tiktok:" + assetId }],
-      [{ text: "Zgoda Instagram", callback_data: "rf24:consent:instagram:" + assetId }]
+      [{ text: "Zgoda Instagram: " + (env("INSTAGRAM_ACCOUNT_LABEL") || "konto nieustawione"), callback_data: "rf24:consent:instagram:" + assetId }]
     ] } : { inline_keyboard: [] }
   });
   // Approval and platform-specific consent are separate decisions. Neither triggers publishing.
@@ -699,6 +903,11 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       postiz_auto_publish_configured: env("POSTIZ_AUTO_PUBLISH") === "true",
       publication_armed: env("SHORTS_PUBLICATION_ARMED") === "true",
       postiz_publish_enabled: isPostizPublishingEnabled(),
+      youtube_native_enabled: isNativeYouTubePublishingEnabled(),
+      tiktok_native_enabled: isNativeTikTokPublishingEnabled(),
+      tiktok_creator_configured: Boolean(env("TIKTOK_CREATOR_USERNAME") && env("TIKTOK_ACCESS_TOKEN")),
+      instagram_native_enabled: env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true",
+      instagram_account_configured: Boolean(env("INSTAGRAM_ACCOUNT_LABEL") && env("INSTAGRAM_ACCESS_TOKEN") && env("INSTAGRAM_USER_ID")),
       scheduler_enabled: false,
       storage_bucket: BUCKET
     });
@@ -785,7 +994,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!isNativeYouTubePublishingEnabled()) return json({ error: "Native YouTube publishing is disabled by configuration" }, 423);
     const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeYoutubeMatch[1]) + "&limit=1");
     const asset = rows?.[0];
-    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "youtube")) {
       return json({ error: "Asset approval is missing or no longer matches the current MP4 and metadata" }, 409);
     }
     try {
@@ -852,6 +1061,109 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     } catch (error) {
       return json({ error: safeError(error) }, 502);
     }
+  }
+  const nativeTikTokMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish-tiktok-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeTikTokMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeTikTokPublishingEnabled()) return json({ error: "Native TikTok publishing is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeTikTokMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const creator = env("TIKTOK_CREATOR_USERNAME");
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "tiktok") || !creator || asset.platform_consents?.tiktok?.account_label !== creator) {
+      return json({ error: "TikTok requires an unchanged approved asset and consent for the configured creator account" }, 409);
+    }
+    try {
+      const result = await publishApprovedAssetToNativeTikTok(asset);
+      return json({ ok: true, ...result });
+    } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+
+  const nativeTikTokReconcileMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/reconcile-tiktok-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeTikTokReconcileMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeTikTokPublishingEnabled()) return json({ error: "Native TikTok reconciliation is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=id,status,size_bytes,approved_at,approved_sha256,approved_metadata_sha256,sha256,storage_path,metadata,platform_consents,approved_by&id=eq." + encodeURIComponent(nativeTikTokReconcileMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const integrationId = env("TIKTOK_INTEGRATION_ID");
+    const creator = env("TIKTOK_CREATOR_USERNAME");
+    if (!asset || asset.status !== "approved" && asset.status !== "needs_reconciliation" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "tiktok") || !integrationId || !creator || asset.platform_consents?.tiktok?.account_label !== creator) {
+      return json({ error: "TikTok reconciliation requires unchanged approved media and matching platform consent" }, 409);
+    }
+    const key = publicationIdempotencyKey({ assetId: asset.id, provider: "tiktok", integrationId });
+    const publicationRows = await publisherDb("shorts_publications?select=id,status,provider_upload_id,provider_publish_id,upload_session_ciphertext,reconciliation_attempt_count&idempotency_key=eq." + encodeURIComponent(key) + "&limit=1");
+    const publication = publicationRows?.[0];
+    if (!publication) return json({ error: "No durable TikTok publication attempt exists" }, 404);
+    if (publication.status === "published") return json({ ok: true, status: "published", publishId: publication.provider_upload_id, postId: publication.provider_publish_id });
+    if (publication.status === "failed") return json({ error: "TikTok publication is terminally failed; manual review required" }, 409);
+    if (publication.status !== "needs_reconciliation" || !publication.provider_upload_id || !publication.upload_session_ciphertext) {
+      return json({ error: "TikTok publication has no reconcilable upload session" }, 409);
+    }
+    const attempts = Number(publication.reconciliation_attempt_count || 0);
+    if (attempts >= 10) return json({ error: "TikTok reconciliation limit reached; manual review required" }, 409);
+    try {
+      const uploadUrl = decryptPublicationSessionUri(publication.upload_session_ciphertext, { assetId: asset.id, provider: "tiktok", idempotencyKey: key });
+      let status = await fetchTikTokPublishStatus(publication.provider_upload_id);
+      if (status.status === "PROCESSING_UPLOAD" && status.uploadedBytes !== null && status.uploadedBytes < Number(asset.size_bytes)) {
+        const file = await downloadFromStorage(asset.storage_path);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const digest = createHash("sha256").update(bytes).digest("hex");
+        if (digest !== asset.sha256 || !isMp4(bytes)) return json({ error: "Stored MP4 checksum or container validation failed" }, 409);
+        const resumed = await uploadTikTokVideoChunks(uploadUrl, new Blob([bytes], { type: "video/mp4" }), status.uploadedBytes);
+        if (resumed.status === "uploaded") status = await fetchTikTokPublishStatus(publication.provider_upload_id);
+        else {
+          const reason = resumed.reason;
+          await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ reconciliation_attempt_count: attempts + 1, last_reconciled_at: new Date().toISOString(), last_error: reason.slice(0, 240), updated_at: new Date().toISOString() }) });
+          await addEvent(asset.id, "native_tiktok_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, status: status.status, uploaded_bytes: status.uploadedBytes });
+          return json({ ok: true, status: "needs_reconciliation", reason });
+        }
+      }
+      const now = new Date().toISOString();
+      if (status.status === "PUBLISH_COMPLETE") {
+        const postId = status.postIds[0] || null;
+        await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", provider_publish_id: postId, reconciliation_attempt_count: attempts + 1, last_reconciled_at: now, last_error: null, published_at: now, updated_at: now }) });
+        await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "published", updated_at: now }) });
+        await addEvent(asset.id, "native_tiktok_reconciled_published", "needs_reconciliation", "published", { publication_id: publication.id, provider_upload_id: publication.provider_upload_id, provider_post_id: postId });
+        return json({ ok: true, status: "published", publishId: publication.provider_upload_id, postId });
+      }
+      if (status.status === "FAILED") {
+        const reason = status.failReason || "TikTok reported a failed publish";
+        await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", reconciliation_attempt_count: attempts + 1, last_reconciled_at: now, last_error: reason.slice(0, 240), updated_at: now }) });
+        await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", updated_at: now }) });
+        await addEvent(asset.id, "native_tiktok_reconciled_failed", "needs_reconciliation", "failed", { publication_id: publication.id, reason });
+        return json({ ok: true, status: "failed", reason });
+      }
+      const reason = "TikTok processing remains " + status.status;
+      await publisherDb("shorts_publications?id=eq." + encodeURIComponent(publication.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ reconciliation_attempt_count: attempts + 1, last_reconciled_at: now, last_error: reason.slice(0, 240), updated_at: now }) });
+      await addEvent(asset.id, "native_tiktok_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, status: status.status, uploaded_bytes: status.uploadedBytes });
+      return json({ ok: true, status: status.status, uploadedBytes: status.uploadedBytes, reason });
+    } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+  const nativeInstagramPublishMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish-instagram-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeInstagramPublishMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeInstagramPublishingEnabled()) return json({ error: "Native Instagram publishing is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeInstagramPublishMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram") || !accountLabel || asset.platform_consents?.instagram?.account_label !== accountLabel) {
+      return json({ error: "Instagram requires unchanged approval and consent for the configured account" }, 409);
+    }
+    try { return json({ ok: true, ...(await publishApprovedAssetToNativeInstagram(asset)) }); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+
+  const nativeInstagramReconcileMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/reconcile-instagram-native$/.exec(url.pathname);
+  if (request.method === "POST" && nativeInstagramReconcileMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!isNativeInstagramPublishingEnabled()) return json({ error: "Native Instagram reconciliation is disabled by configuration" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(nativeInstagramReconcileMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    const accountLabel = env("INSTAGRAM_ACCOUNT_LABEL");
+    if (!asset || (asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset) || !hasPlatformConsent(asset, "instagram") || !accountLabel || asset.platform_consents?.instagram?.account_label !== accountLabel) {
+      return json({ error: "Instagram reconciliation requires unchanged approval and matching platform consent" }, 409);
+    }
+    try { return json({ ok: true, ...(await publishApprovedAssetToNativeInstagram(asset, true)) }); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   return null;
 }

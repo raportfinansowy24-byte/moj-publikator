@@ -19,6 +19,11 @@ function harness() {
       calls.push("persist_container");
       row = { ...row!, provider_container_id: containerId };
     },
+    async markPublishStarted(id: string, containerId: string) {
+      assert.equal(id, "instagram-publication-1");
+      calls.push("publish_started");
+      row = { ...row!, provider_container_id: containerId, provider_publish_started_at: "2026-12-16T00:00:00.000Z" };
+    },
     async markPublished(id: string, containerId: string, mediaId: string) {
       assert.equal(id, "instagram-publication-1");
       calls.push("published");
@@ -51,7 +56,8 @@ test("Instagram publisher persists container ID and only publishes after FINISHE
     status: "published", publicationId: "instagram-publication-1", containerId: "container-1", mediaId: "media-1"
   });
   assert.ok(h.calls.indexOf("write_ahead") < h.calls.indexOf("create"));
-  assert.ok(h.calls.indexOf("persist_container") < h.calls.indexOf("publish"));
+  assert.ok(h.calls.indexOf("persist_container") < h.calls.indexOf("publish_started"));
+  assert.ok(h.calls.indexOf("publish_started") < h.calls.indexOf("publish"));
   assert.equal(h.row?.status, "published");
 });
 
@@ -101,4 +107,24 @@ test("Instagram publisher never creates a second container for an existing ambig
   const second = await publishApprovedInstagramReel(input, h.persistence, provider);
   assert.equal(second.status, "needs_reconciliation");
   assert.equal(h.calls.filter((call) => call === "create").length, 1);
+});
+
+
+test("Instagram publisher never retries media_publish after its write-ahead marker", async () => {
+  const h = harness();
+  let publishCalls = 0;
+  const provider = {
+    async create() { return { containerId: "container-1" }; },
+    async status() { return { status: "FINISHED" as const, containerId: "container-1" }; },
+    async publish() { publishCalls++; throw new Error("transport outcome unknown"); }
+  };
+  const input = {
+    assetId, integrationId: "instagram-account-1", videoUrl: "https://media.example/short.mp4?token=short",
+    caption: "Existing caption", approvalStillMatches: true, platformConsentMatches: true
+  };
+  const first = await publishApprovedInstagramReel(input, h.persistence, provider);
+  const second = await publishApprovedInstagramReel(input, h.persistence, provider);
+  assert.equal(first.status, "needs_reconciliation");
+  assert.equal(second.status, "needs_reconciliation");
+  assert.equal(publishCalls, 1);
 });
