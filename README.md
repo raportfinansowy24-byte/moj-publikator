@@ -51,12 +51,13 @@ The project target is Postiz after Telegram approval. The adapter uses the Posti
 - `POST /upload` to upload the already-approved MP4.
 - `POST /posts` to publish using the existing platform-specific metadata.
 
-Postiz API authentication uses the raw API key in the `Authorization` header (no `Bearer` prefix). The integration map is configured server-side as a JSON object with optional `youtube`, `tiktok` and `instagram` IDs.
+Postiz API authentication uses the raw API key in the `Authorization` header (no `Bearer` prefix). The client rejects redirects and restricts the configured host to the explicit allowlist before sending the key. The integration map is configured server-side as a JSON object with optional `youtube`, `tiktok` and `instagram` IDs.
 
 Required server-side variables:
 - `POSTIZ_API_KEY`
 - `POSTIZ_INTEGRATIONS`
 - `POSTIZ_API_URL` (defaults to `https://api.postiz.com/public/v1`)
+- `POSTIZ_ALLOWED_HOSTS` (optional comma-separated hostname allowlist; defaults to `api.postiz.com`; required for a self-hosted Postiz host)
 
 Publication requires all of:
 - `POSTIZ_PUBLICATION_ENABLED=true` — additional kill switch, false unless explicitly configured.
