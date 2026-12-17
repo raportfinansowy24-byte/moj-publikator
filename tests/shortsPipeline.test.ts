@@ -459,7 +459,7 @@ testCase("Postiz status performs read-only connection and integration GET reques
     calls.push({ url, method });
     if (url.endsWith("/is-connected")) return Response.json({ connected: true });
     if (url.endsWith("/integrations")) {
-      return Response.json([{ id: "yt-private-id", name: "RF24 YouTube", disabled: false }]);
+      return Response.json([{ id: "yt-private-id", name: "RF24 YouTube", identifier: "youtube", disabled: false }]);
     }
     throw new Error("Unexpected Postiz request " + method + " " + url);
   }) as typeof fetch;
