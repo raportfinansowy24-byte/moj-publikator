@@ -6,6 +6,7 @@ import { reconcileYouTubeResumableUpload } from "./youtube.ts";
 import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
 import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
 import { publishApprovedInstagramReel } from "./nativeInstagramPublisher.ts";
+import { buildPostizPayload, isPostizPublicationEnabled, normalizePostizBaseUrl, parsePostizIntegrations, type PostizPlatform } from "./postiz.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -93,7 +94,7 @@ export function hasPlatformConsent(asset: Row, platform: "youtube" | "tiktok" | 
 
 function safeError(error: unknown): string {
   let message = error instanceof Error ? error.message : "Unknown error";
-  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
+  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY", "POSTIZ_API_KEY"]) {
     const secret = env(key);
     if (secret) message = message.split(secret).join("[redacted]");
   }
@@ -855,6 +856,192 @@ async function publishApprovedAssetToNativeInstagram(asset: Row, reconcileOnly =
   return result;
 }
 
+function postizEnabled(): boolean {
+  return isPostizPublicationEnabled({
+    POSTIZ_PUBLICATION_ENABLED: env("POSTIZ_PUBLICATION_ENABLED"),
+    POSTIZ_AUTO_PUBLISH: env("POSTIZ_AUTO_PUBLISH"),
+    SHORTS_PUBLICATION_ARMED: env("SHORTS_PUBLICATION_ARMED")
+  });
+}
+
+function postizBaseUrl(): string {
+  return normalizePostizBaseUrl(
+    env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1",
+    process.env.NODE_ENV !== "development" && process.env.NODE_ENV !== "test"
+  );
+}
+
+async function postizRequest(path: string, init: RequestInit = {}): Promise<any> {
+  const apiKey = env("POSTIZ_API_KEY");
+  if (!apiKey) throw new Error("Postiz API key is not configured");
+  let response: Response;
+  try {
+    response = await fetch(postizBaseUrl() + path, {
+      ...init,
+      headers: { ...(init.headers || {}), Authorization: apiKey },
+      signal: init.signal || AbortSignal.timeout(60_000)
+    });
+  } catch (error) {
+    (error as any).deliveryUnknown = true;
+    throw error;
+  }
+  const raw = await response.text();
+  let body: any = null;
+  try { body = raw ? JSON.parse(raw) : null; } catch { body = null; }
+  if (!response.ok) {
+    const error = new Error("Postiz API request failed (" + response.status + ")");
+    (error as any).deliveryUnknown = response.status >= 500;
+    throw error;
+  }
+  return body;
+}
+
+async function markPostizPublication(id: string, patch: Row): Promise<void> {
+  await publisherDb("shorts_publications?id=eq." + encodeURIComponent(id), {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
+  });
+}
+
+async function publishApprovedAssetToPostiz(asset: Row): Promise<Row> {
+  if (!postizEnabled()) throw new Error("Postiz publication is disabled by the independent safety switches");
+  if (asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+    throw new Error("Postiz publication requires an unchanged, human-approved MP4 and metadata");
+  }
+  if (!env("POSTIZ_API_KEY")) throw new Error("Postiz API key is not configured");
+  const integrations = parsePostizIntegrations(env("POSTIZ_INTEGRATIONS"));
+  const file = await downloadFromStorage(asset.storage_path);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== asset.sha256 || !isMp4(bytes)) throw new Error("Stored MP4 checksum or container validation failed");
+  const metadata = asset.metadata.socialMeta as SocialMeta;
+  const results: Row[] = [];
+  for (const platform of Object.keys(integrations) as PostizPlatform[]) {
+    const integrationId = integrations[platform]!;
+    const idempotencyKey = publicationIdempotencyKey({ assetId: asset.id, provider: "postiz", integrationId });
+    const existingRows = await publisherDb("shorts_publications?select=id,status,postiz_post_id,media_id,media_path,idempotency_key&idempotency_key=eq." + encodeURIComponent(idempotencyKey) + "&limit=1");
+    const existing = existingRows?.[0];
+    if (existing?.status === "published" && existing.postiz_post_id) {
+      results.push({ platform, status: "already_published", publicationId: existing.id, postId: existing.postiz_post_id });
+      continue;
+    }
+    if (existing) {
+      results.push({ platform, status: "needs_reconciliation", publicationId: existing.id, reason: "A previous Postiz side effect exists or may have started; automatic replay is blocked" });
+      continue;
+    }
+    let publication: Row;
+    try {
+      const created = await publisherDb("shorts_publications", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          asset_id: asset.id,
+          provider: "postiz",
+          integration_id: integrationId,
+          idempotency_key: idempotencyKey,
+          status: "publishing",
+          attempt_count: 1
+        })
+      });
+      if (!created?.[0]) throw new Error("Postiz write-ahead publication row was not returned");
+      publication = created[0];
+    } catch {
+      const raced = await publisherDb("shorts_publications?select=id,status,postiz_post_id&idempotency_key=eq." + encodeURIComponent(idempotencyKey) + "&limit=1");
+      if (raced?.[0]) {
+        results.push({ platform, status: raced[0].status === "published" ? "already_published" : "needs_reconciliation", publicationId: raced[0].id, postId: raced[0].postiz_post_id || null });
+        continue;
+      }
+      throw new Error("Could not establish the durable Postiz idempotency record");
+    }
+
+    try {
+      const form = new FormData();
+      form.set("file", new Blob([bytes], { type: "video/mp4" }), String(asset.filename || "rf24-short.mp4"));
+      const uploaded = await postizRequest("/upload", { method: "POST", body: form });
+      if (typeof uploaded?.id !== "string" || typeof uploaded?.path !== "string") {
+        throw new Error("Postiz upload response did not contain a media ID and path");
+      }
+      const mediaUrl = new URL(uploaded.path);
+      if (mediaUrl.protocol !== "https:" || mediaUrl.hostname !== "uploads.postiz.com" || !mediaUrl.pathname.toLowerCase().endsWith(".mp4")) {
+        throw new Error("Postiz returned a media URL outside the approved uploads.postiz.com MP4 host");
+      }
+      await markPostizPublication(publication.id, { media_id: uploaded.id, media_path: uploaded.path });
+      const payload = buildPostizPayload({
+        platform,
+        integrationId,
+        media: { id: uploaded.id, path: uploaded.path },
+        metadata,
+        youtubeVisibility: env("POSTIZ_YOUTUBE_VISIBILITY") || "private",
+        tiktokPrivacyLevel: env("POSTIZ_TIKTOK_PRIVACY_LEVEL") || "SELF_ONLY",
+        instagramType: env("POSTIZ_INSTAGRAM_TYPE") || "instagram"
+      });
+      const createdPost = await postizRequest("/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const postRows = Array.isArray(createdPost) ? createdPost : [createdPost];
+      const post = postRows.find((row: Row) => row?.integration === integrationId) || postRows[0];
+      const postId = post?.postId || post?.id;
+      if (typeof postId !== "string" || !postId) {
+        throw new Error("Postiz did not confirm a post ID; manual reconciliation is required");
+      }
+      await markPostizPublication(publication.id, {
+        status: "published",
+        postiz_post_id: postId,
+        published_at: new Date().toISOString(),
+        last_error: null
+      });
+      try {
+        await addEvent(asset.id, "postiz_published_" + platform, "approved", "approved", {
+          publication_id: publication.id,
+          provider: "postiz",
+          platform,
+          integration_id: integrationId,
+          postiz_post_id: postId
+        }, "postiz:" + idempotencyKey);
+      } catch {
+        // The durable publication row is authoritative; event logging must not relabel a confirmed post as failed.
+      }
+      results.push({ platform, status: "published", publicationId: publication.id, postId });
+    } catch (error) {
+      const state = "needs_reconciliation";
+      await markPostizPublication(publication.id, {
+        status: state,
+        last_error: safeError(error)
+      });
+      try {
+        await addEvent(asset.id, "postiz_" + state + "_" + platform, "approved", "approved", {
+          publication_id: publication.id,
+          provider: "postiz",
+          platform,
+          integration_id: integrationId,
+          error: safeError(error)
+        }, "postiz-error:" + idempotencyKey);
+      } catch {
+        // Preserve the write-ahead state even if the secondary audit insert is temporarily unavailable.
+      }
+      results.push({ platform, status: state, publicationId: publication.id, error: safeError(error) });
+    }
+  }
+  const allPublished = results.length > 0 && results.every((item) => item.status === "published" || item.status === "already_published");
+  const nextStatus = allPublished ? "published" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&status=eq.approved", {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
+  try {
+    await addEvent(asset.id, "postiz_publication_" + nextStatus, "approved", nextStatus, {
+      platforms: results.map((item) => ({ platform: item.platform, status: item.status }))
+    }, "postiz-summary:" + asset.id);
+  } catch {
+    // Per-integration publication rows remain the authoritative delivery ledger.
+  }
+  return { status: nextStatus, results };
+}
+
 async function syncCompletedJobs(): Promise<Response> {
   try {
     const jobs = await generatorDbAll("short_jobs?select=id,status,output_url,output_filename,duration_seconds,file_size_bytes,short_metadata,created_at,updated_at&status=eq.completed&order=updated_at.desc,id.asc");
@@ -954,6 +1141,9 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       tiktok_creator_configured: Boolean(env("TIKTOK_CREATOR_USERNAME") && env("TIKTOK_ACCESS_TOKEN")),
       instagram_native_enabled: env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true",
       instagram_account_configured: Boolean(env("INSTAGRAM_ACCOUNT_LABEL") && env("INSTAGRAM_ACCESS_TOKEN") && env("INSTAGRAM_USER_ID")),
+      postiz_configured: Boolean(env("POSTIZ_API_KEY") && env("POSTIZ_INTEGRATIONS")),
+      postiz_publication_enabled: postizEnabled(),
+      postiz_integration_platforms: (() => { try { return Object.keys(parsePostizIntegrations(env("POSTIZ_INTEGRATIONS"))); } catch { return []; } })(),
       scheduler_enabled: false,
       storage_bucket: BUCKET
     });
@@ -1041,6 +1231,18 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       await addEvent(asset.id, "native_youtube_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, result: result.status, received_bytes: result.status === "incomplete" ? result.receivedBytes : null });
       return json({ ok: true, status: result.status, reason });
     } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+  const postizPublishMatch = /^\\/v1\\/shorts\\/([0-9a-f-]{36})\\/publish-postiz$/.exec(url.pathname);
+  if (request.method === "POST" && postizPublishMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!postizEnabled()) return json({ error: "Postiz publication is disabled by the independent safety switches" }, 423);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(postizPublishMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    if (!asset || asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+      return json({ error: "Asset approval is missing or no longer matches the current MP4 and metadata" }, 409);
+    }
+    try { return json({ ok: true, ...(await publishApprovedAssetToPostiz(asset)) }); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   const archiveRetryMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/retry-archive$/.exec(url.pathname);
   if (request.method === "POST" && archiveRetryMatch) {
