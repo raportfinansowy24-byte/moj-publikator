@@ -380,6 +380,9 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
       TELEGRAM_CHAT_ID: "-1001",
       TELEGRAM_APPROVER_USER_ID: "777",
       TELEGRAM_WEBHOOK_SECRET: "test-webhook-secret",
+      POSTIZ_PUBLICATION_ENABLED: null,
+      POSTIZ_AUTO_PUBLISH: null,
+      SHORTS_PUBLICATION_ARMED: null,
       SUPABASE_URL: "https://publisher.test",
       SUPABASE_SERVICE_ROLE_KEY: "test-db-secret"
     }, async () => {
@@ -389,6 +392,7 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
       assert.equal(asset.status, "approved", "send completion must not overwrite the concurrent approval");
       assert.equal(asset.telegram_message_id, 456);
       assert.equal(asset.approved_by, "777");
+      assert.equal(result.postiz_status, null, "approval must not call Postiz while the publication gates are disabled");
     });
   } finally {
     globalThis.fetch = originalFetch;
