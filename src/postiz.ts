@@ -173,3 +173,23 @@ export function findUniquePostizPost(input: {
     ? { post: matches[0], candidates: 1 }
     : { post: null, candidates: matches.length };
 }
+
+
+export function summarizePostizIntegrations(
+  configured: PostizIntegrationMap,
+  remote: unknown
+): Array<{ platform: PostizPlatform; configured: boolean; connected: boolean; name: string | null; disabled: boolean }> {
+  const rows = Array.isArray(remote) ? remote : [];
+  return (["youtube", "tiktok", "instagram"] as const)
+    .filter((platform) => Boolean(configured[platform]))
+    .map((platform) => {
+      const match = rows.find((row: any) => row && row.id === configured[platform]);
+      return {
+        platform,
+        configured: true,
+        connected: Boolean(match),
+        name: typeof match?.name === "string" ? match.name : null,
+        disabled: Boolean(match?.disabled)
+      };
+    });
+}
