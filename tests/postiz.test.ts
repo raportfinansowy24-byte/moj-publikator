@@ -5,7 +5,8 @@ import {
   findUniquePostizPost,
   isPostizPublicationEnabled,
   normalizePostizBaseUrl,
-  parsePostizIntegrations
+  parsePostizIntegrations,
+  summarizePostizIntegrations
 } from "../src/postiz.ts";
 
 const socialMeta = {
@@ -132,4 +133,19 @@ test("Postiz reconciliation requires one exact integration/content/time match", 
   const duplicate = [...posts, { ...posts[0], id: "p-5" }];
   assert.deepEqual(findUniquePostizPost({ posts: duplicate, integrationId: "yt-1", content: "same content", createdAt }), { post: null, candidates: 2 });
   assert.deepEqual(findUniquePostizPost({ posts: [], integrationId: "yt-1", content: "same content", createdAt }), { post: null, candidates: 0 });
+});
+
+
+test("Postiz read-only status matches configured channels without exposing integration IDs", () => {
+  const configured = { youtube: "yt-1", tiktok: "tt-1", instagram: "ig-1" };
+  const summary = summarizePostizIntegrations(configured, [
+    { id: "yt-1", name: "RF24 YouTube", identifier: "youtube", disabled: false },
+    { id: "tt-1", name: "RF24 TikTok", identifier: "tiktok", disabled: true }
+  ]);
+  assert.deepEqual(summary, [
+    { platform: "youtube", configured: true, connected: true, name: "RF24 YouTube", disabled: false },
+    { platform: "tiktok", configured: true, connected: true, name: "RF24 TikTok", disabled: true },
+    { platform: "instagram", configured: true, connected: false, name: null, disabled: false }
+  ]);
+  assert.equal(JSON.stringify(summary).includes("yt-1"), false);
 });
