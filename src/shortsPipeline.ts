@@ -923,6 +923,14 @@ async function publishApprovedAssetToPostiz(asset: Row): Promise<Row> {
   }
   if (!env("POSTIZ_API_KEY")) throw new Error("Postiz API key is not configured");
   const integrations = parsePostizIntegrations(env("POSTIZ_INTEGRATIONS"));
+  const remoteIntegrations = await postizRequest("/integrations");
+  const channelSummary = summarizePostizIntegrations(integrations, remoteIntegrations);
+  if (!channelSummary.length || channelSummary.some((channel) => !channel.connected || channel.disabled)) {
+    throw new Error("Postiz integration IDs do not match enabled channels for their configured platforms");
+  }
+  const instagramType = channelSummary.find((channel) => channel.platform === "instagram")?.provider === "instagram-standalone"
+    ? "instagram-standalone"
+    : "instagram";
   const file = await downloadFromStorage(asset.storage_path);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const digest = createHash("sha256").update(bytes).digest("hex");
@@ -986,7 +994,7 @@ async function publishApprovedAssetToPostiz(asset: Row): Promise<Row> {
         metadata,
         youtubeVisibility: env("POSTIZ_YOUTUBE_VISIBILITY") || "private",
         tiktokPrivacyLevel: env("POSTIZ_TIKTOK_PRIVACY_LEVEL") || "SELF_ONLY",
-        instagramType: env("POSTIZ_INSTAGRAM_TYPE") || "instagram"
+        instagramType
       });
       const createdPost = await postizRequest("/posts", {
         method: "POST",
