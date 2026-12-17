@@ -244,3 +244,120 @@ testCase("native Instagram reconciliation endpoint requires server authenticatio
     assert.equal(response?.status, 401);
   });
 });
+
+
+testCase("manual sync imports one completed generator MP4 with its existing matched social metadata", async () => {
+  const originalFetch = globalThis.fetch;
+  const jobId = "stock_script-1797031515707-07zj";
+  const filename = "short-916-existing-final.mp4";
+  const baseUrl = "http://remix-bankier-flow-studio-do-pix.railway.internal:8080";
+  const mp4 = new Uint8Array(16);
+  mp4.set(new TextEncoder().encode("....ftypisom"));
+  const metadata = {
+    tiktok: { caption: "Existing TikTok caption", hashtags: ["#finanse"] },
+    youtubeShorts: { title: "Existing title", caption: "Existing YouTube caption", hashtags: ["#shorts"] },
+    instagramReels: { caption: "Existing Reels caption", hashtags: ["#reels"] }
+  };
+  const job = {
+    id: jobId, status: "completed", output_url: "/api/assembly/files/" + jobId + "/" + filename,
+    output_filename: filename, duration_seconds: 15, file_size_bytes: mp4.byteLength,
+    short_metadata: {}, created_at: "2026-12-17T00:00:00.000Z", updated_at: "2026-12-17T00:00:01.000Z",
+    title: "Generator title"
+  };
+  const run = { id: "run_flow_1797031516631_nt9s7i", title: "Existing pipeline title", plan: { socialMeta: metadata } };
+  let uploaded = false;
+  let insertedAsset: any = null;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://generator-db.test/rest/v1/short_jobs")) return Response.json([job]);
+    if (url.startsWith("https://generator-db.test/rest/v1/short_pipeline_runs")) return Response.json([run]);
+    if (url === baseUrl + "/api/assembly/job/" + jobId) {
+      return Response.json({ jobId, exists: true, assembledVideo: { filename, videoUrl: job.output_url, fileSizeBytes: mp4.byteLength, durationSec: 15 }, renderStatus: { status: "completed" } });
+    }
+    if (url === baseUrl + job.output_url) return new Response(mp4, { headers: { "content-type": "video/mp4" } });
+    if (url.includes("/storage/v1/object/rf24-shorts/")) { uploaded = true; return new Response(null, { status: 200 }); }
+    if (url.includes("/rest/v1/shorts_assets?on_conflict=source_job_id")) {
+      insertedAsset = JSON.parse(String(init?.body));
+      return Response.json([{ id: "123e4567-e89b-12d3-a456-426614174000", ...insertedAsset }], { status: 201 });
+    }
+    if (url.includes("/rest/v1/shorts_events")) return new Response(null, { status: 201 });
+    throw new Error("Unexpected mocked request: " + url);
+  }) as typeof fetch;
+  try {
+    await withEnv({
+      AGENT_API_KEY: "test-agent-secret",
+      GENERATOR_BASE_URL: baseUrl,
+      GENERATOR_SUPABASE_URL: "https://generator-db.test",
+      GENERATOR_SUPABASE_SERVICE_ROLE_KEY: "generator-read-secret",
+      GENERATOR_METADATA_MATCH_WINDOW_MS: "5000",
+      SUPABASE_URL: "https://publisher-db.test",
+      SUPABASE_SERVICE_ROLE_KEY: "publisher-write-secret",
+      SHORTS_STORAGE_BUCKET: "rf24-shorts",
+      TELEGRAM_BOT_TOKEN: null,
+      TELEGRAM_CHAT_ID: null,
+      NODE_ENV: "test"
+    }, async () => {
+      const request = new Request("https://publisher.test/v1/shorts/sync", {
+        method: "POST", headers: { "x-agent-api-key": "test-agent-secret" }
+      });
+      const response = await handleShortsRequest(request, new URL(request.url));
+      assert.equal(response?.status, 200);
+      const body = await response!.json();
+      assert.equal(body.checked, 1);
+      assert.equal(body.results[0].result, "imported");
+      assert.equal(body.results[0].status, "received");
+      assert.equal(uploaded, true);
+      assert.equal(insertedAsset.status, "received");
+      assert.deepEqual(insertedAsset.metadata.socialMeta, metadata);
+      assert.equal(insertedAsset.source_pipeline_run_id, run.id);
+      assert.equal(insertedAsset.sha256, createHash("sha256").update(mp4).digest("hex"));
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+testCase("production intake refuses a public generator URL before attempting assembly download", async () => {
+  const originalFetch = globalThis.fetch;
+  const jobId = "stock_script-1797031515707-07zj";
+  const filename = "short-916-existing-final.mp4";
+  const metadata = {
+    tiktok: { caption: "TikTok caption", hashtags: ["#finanse"] },
+    youtubeShorts: { title: "Short title", caption: "YouTube caption", hashtags: ["#shorts"] },
+    instagramReels: { caption: "Reels caption", hashtags: ["#reels"] }
+  };
+  const job = {
+    id: jobId, status: "completed", output_url: "/api/assembly/files/" + jobId + "/" + filename,
+    output_filename: filename, file_size_bytes: 1024, title: "Generator title"
+  };
+  const run = { id: "run_flow_1797031516631_nt9s7i", title: "Pipeline title", plan: { socialMeta: metadata } };
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.startsWith("https://generator-db.test/rest/v1/short_jobs")) return Response.json([job]);
+    if (url.startsWith("https://generator-db.test/rest/v1/short_pipeline_runs")) return Response.json([run]);
+    throw new Error("Public generator endpoint must not be contacted");
+  }) as typeof fetch;
+  try {
+    await withEnv({
+      AGENT_API_KEY: "test-agent-secret",
+      GENERATOR_BASE_URL: "https://remix-bankier-flow-studio-do-pixabay-production.up.railway.app",
+      GENERATOR_SUPABASE_URL: "https://generator-db.test",
+      GENERATOR_SUPABASE_SERVICE_ROLE_KEY: "generator-read-secret",
+      SUPABASE_URL: "https://publisher-db.test",
+      SUPABASE_SERVICE_ROLE_KEY: "publisher-write-secret",
+      NODE_ENV: "production"
+    }, async () => {
+      const request = new Request("https://publisher.test/v1/shorts/sync", {
+        method: "POST", headers: { "x-agent-api-key": "test-agent-secret" }
+      });
+      const response = await handleShortsRequest(request, new URL(request.url));
+      assert.equal(response?.status, 200);
+      const body = await response!.json();
+      assert.equal(body.checked, 1);
+      assert.equal(body.results[0].result, "error");
+      assert.match(body.results[0].error, /private-network hostname/);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

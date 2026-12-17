@@ -11,7 +11,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const TELEGRAM_VIDEO_LIMIT = 45 * 1024 * 1024;
 const DEFAULT_MATCH_WINDOW_MS = 5_000;
-const DEFAULT_GENERATOR_URL = "https://remix-bankier-flow-studio-do-pixabay-production.up.railway.app";
+const DEFAULT_GENERATOR_URL = "http://remix-bankier-flow-studio-do-pix.railway.internal:8080";
 const BUCKET = process.env.SHORTS_STORAGE_BUCKET || "rf24-shorts";
 
 type Row = Record<string, any>;
@@ -126,15 +126,55 @@ async function publisherDb(path: string, init: RequestInit = {}): Promise<any> {
   return body ? JSON.parse(body) : null;
 }
 
-async function generatorDb(path: string): Promise<any> {
+async function generatorDb(path: string, init: RequestInit = {}): Promise<any> {
   const { url, key } = generatorDbConfig();
+  const headers = new Headers(init.headers);
+  headers.set("apikey", key);
+  headers.set("Authorization", "Bearer " + key);
   const response = await fetch(url + "/rest/v1/" + path, {
-    headers: { apikey: key, Authorization: "Bearer " + key },
-    signal: AbortSignal.timeout(25_000)
+    ...init,
+    headers,
+    signal: init.signal || AbortSignal.timeout(25_000)
   });
   const body = await response.text();
   if (!response.ok) throw new Error("Generator database read failed (" + response.status + ")");
   return body ? JSON.parse(body) : null;
+}
+
+export async function generatorDbAll(path: string): Promise<Row[]> {
+  const pageSize = 500;
+  const maxRows = 20_000;
+  const rows: Row[] = [];
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const page = await generatorDb(path + "&limit=" + pageSize, {
+      headers: { Range: offset + "-" + (offset + pageSize - 1), "Range-Unit": "items" }
+    });
+    if (!Array.isArray(page)) throw new Error("Generator database returned a non-array page");
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+  throw new Error("Generator intake exceeded the 20000-row safety limit; narrow the source query before retrying");
+}
+
+function generatorBaseUrl(): string {
+  const value = env("GENERATOR_BASE_URL") || DEFAULT_GENERATOR_URL;
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("GENERATOR_BASE_URL is invalid");
+  }
+  if (process.env.NODE_ENV === "production" && !url.hostname.toLowerCase().endsWith(".railway.internal")) {
+    throw new Error("Production generator intake requires the Railway private-network hostname");
+  }
+  return url.origin;
+}
+
+async function generatorJson(path: string): Promise<any> {
+  const response = await fetch(generatorBaseUrl() + path, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(25_000)
+  });
+  if (!response.ok) throw new Error("Generator assembly status request failed (" + response.status + ")");
+  return response.json();
 }
 
 async function uploadToStorage(path: string, bytes: Uint8Array): Promise<void> {
@@ -142,7 +182,7 @@ async function uploadToStorage(path: string, bytes: Uint8Array): Promise<void> {
   const safePath = path.split("/").map(encodeURIComponent).join("/");
   const response = await fetch(url + "/storage/v1/object/" + BUCKET + "/" + safePath, {
     method: "POST",
-    headers: { apikey: key, Authorization: "Bearer " + key, "Content-Type": "video/mp4", "x-upsert": "false" },
+    headers: { apikey: key, Authorization: "Bearer " + key, "Content-Type": "video/mp4", "x-upsert": "true" },
     body: new Blob([bytes], { type: "video/mp4" }),
     signal: AbortSignal.timeout(120_000)
   });
@@ -171,6 +211,162 @@ async function addEvent(assetId: string, type: string, from: string | null, to: 
 async function findAssetBySourceJob(jobId: string): Promise<Row | null> {
   const rows = await publisherDb("shorts_assets?select=*&source_job_id=eq." + encodeURIComponent(jobId) + "&limit=1");
   return rows?.[0] || null;
+}
+
+function safeGeneratorFilename(value: unknown): string | null {
+  if (typeof value !== "string" || value.length < 5 || value.length > 180) return null;
+  if (value !== value.trim() || value === "." || value === ".." || value.includes("/") || value.includes(String.fromCharCode(92))) return null;
+  if (!value.toLowerCase().endsWith(".mp4") || !/^[a-zA-Z0-9._-]+$/.test(value.slice(0, -4))) return null;
+  return value;
+}
+
+async function createIntakeAsset(payload: Row): Promise<{ asset: Row; inserted: boolean }> {
+  const rows = await publisherDb("shorts_assets?on_conflict=source_job_id", {
+    method: "POST",
+    headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
+    body: JSON.stringify(payload)
+  });
+  if (rows?.[0]) return { asset: rows[0], inserted: true };
+  const existing = await findAssetBySourceJob(String(payload.source_job_id));
+  if (existing) return { asset: existing, inserted: false };
+  throw new Error("Publisher did not confirm the idempotent asset insert");
+}
+
+async function recordMetadataMissing(job: Row, candidates: number): Promise<Row> {
+  const metadata = {
+    scriptTitle: typeof job.title === "string" ? job.title : null,
+    metadataStatus: "missing_or_ambiguous",
+    metadataMatchCandidates: candidates,
+    sourceShortMetadata: job.short_metadata ?? null
+  };
+  const { asset, inserted } = await createIntakeAsset({
+    source_job_id: job.id,
+    source_output_url: job.output_url,
+    filename: job.output_filename,
+    metadata,
+    status: "metadata_missing"
+  });
+  if (inserted) {
+    await addEvent(asset.id, "metadata_missing", null, "metadata_missing", {
+      source_job_id: job.id,
+      metadata_match_candidates: candidates
+    }, "intake-metadata:" + job.id);
+  }
+  return asset;
+}
+
+async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
+  const jobId = String(job.id || "");
+  if (!timestampFromJobId(jobId) || job.status !== "completed") {
+    throw new Error("Generator job identity or completion status is invalid");
+  }
+  const filename = safeGeneratorFilename(job.output_filename);
+  if (!filename || !job.output_url) throw new Error("Generator job has no safe MP4 filename or output URL");
+
+  const existing = await findAssetBySourceJob(jobId);
+  if (existing) return { jobId, result: "duplicate", assetId: existing.id, status: existing.status };
+
+  const match = findUniquePipelineRun(jobId, runs, Number(env("GENERATOR_METADATA_MATCH_WINDOW_MS")) || DEFAULT_MATCH_WINDOW_MS);
+  if (!match.run) {
+    const asset = await recordMetadataMissing(job, match.candidates);
+    return { jobId, result: "metadata_missing", assetId: asset.id, candidates: match.candidates };
+  }
+
+  const baseUrl = generatorBaseUrl();
+  const expectedPath = "/api/assembly/files/" + encodeURIComponent(jobId) + "/" + encodeURIComponent(filename);
+  const reportedOutput = new URL(String(job.output_url), baseUrl);
+  if (reportedOutput.origin !== baseUrl || reportedOutput.pathname !== expectedPath) {
+    throw new Error("Generator output URL does not match the expected job and filename");
+  }
+
+  const assembly = await generatorJson("/api/assembly/job/" + encodeURIComponent(jobId));
+  if (assembly?.jobId !== jobId || assembly?.exists !== true || !assembly?.assembledVideo) {
+    throw new Error("Generator assembly record is missing or does not match the source job");
+  }
+  const assembled = assembly.assembledVideo;
+  if (safeGeneratorFilename(assembled.filename) !== filename || assembled.videoUrl !== expectedPath) {
+    throw new Error("Generator assembly filename or download path does not match the completed job");
+  }
+
+  const download = await fetch(baseUrl + expectedPath, {
+    headers: { Accept: "video/mp4" },
+    signal: AbortSignal.timeout(120_000)
+  });
+  if (!download.ok) throw new Error("Generator MP4 download failed (" + download.status + ")");
+  const contentType = (download.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (contentType !== "video/mp4") throw new Error("Generator download did not return video/mp4");
+  const bytes = new Uint8Array(await download.arrayBuffer());
+  if (!isMp4(bytes)) throw new Error("Generator file failed MP4 signature or 100 MB size validation");
+  for (const expectedSize of [Number(job.file_size_bytes), Number(assembled.fileSizeBytes)]) {
+    if (Number.isFinite(expectedSize) && expectedSize > 0 && expectedSize !== bytes.byteLength) {
+      throw new Error("Downloaded MP4 size does not match generator metadata");
+    }
+  }
+
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const storagePath = jobId + "/" + digest + ".mp4";
+  await uploadToStorage(storagePath, bytes);
+
+  const run = match.run;
+  const metadata = {
+    scriptTitle: String(run.title || job.title || filename),
+    socialMeta: run.plan.socialMeta,
+    metadataMatchDeltaMs: match.deltaMs,
+    sourceShortMetadata: job.short_metadata ?? null,
+    render: {
+      assembly: assembled,
+      renderStatus: assembly.renderStatus ?? null
+    }
+  };
+  const { asset, inserted } = await createIntakeAsset({
+    source_job_id: jobId,
+    source_pipeline_run_id: run.id,
+    source_output_url: job.output_url,
+    filename,
+    sha256: digest,
+    mime_type: "video/mp4",
+    size_bytes: bytes.byteLength,
+    storage_bucket: BUCKET,
+    storage_path: storagePath,
+    metadata,
+    status: "received"
+  });
+  if (!inserted) return { jobId, result: "duplicate", assetId: asset.id, status: asset.status };
+
+  await addEvent(asset.id, "asset_received", null, "received", {
+    source_job_id: jobId,
+    source_pipeline_run_id: run.id,
+    sha256: digest,
+    size_bytes: bytes.byteLength,
+    metadata_match_delta_ms: match.deltaMs
+  }, "intake:" + jobId);
+
+  let status = "received";
+  if (env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")) {
+    try {
+      const sent = await sendTelegramApproval(asset);
+      await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          status: "pending_approval",
+          telegram_chat_id: sent.chatId,
+          telegram_message_id: sent.messageId,
+          updated_at: new Date().toISOString()
+        })
+      });
+      await addEvent(asset.id, "approval_requested", "received", "pending_approval", {
+        telegram_message_id: sent.messageId
+      }, "approval-request:" + jobId);
+      status = "pending_approval";
+    } catch (error) {
+      await addEvent(asset.id, "approval_delivery_failed", "received", "received", {
+        error: safeError(error)
+      }, "approval-failed:" + jobId);
+    }
+  }
+
+  return { jobId, result: "imported", assetId: asset.id, status, sha256: digest, sizeBytes: bytes.byteLength };
 }
 
 function socialCaption(meta: SocialMeta, provider: string): string {
