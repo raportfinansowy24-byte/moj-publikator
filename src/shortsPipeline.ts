@@ -156,16 +156,19 @@ export async function generatorDbAll(path: string): Promise<Row[]> {
   throw new Error("Generator intake exceeded the 20000-row safety limit; narrow the source query before retrying");
 }
 
-function generatorBaseUrl(): string {
-  const value = env("GENERATOR_BASE_URL") || DEFAULT_GENERATOR_URL;
+export function validateGeneratorBaseUrl(value: string, production = process.env.NODE_ENV === "production"): string {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error("GENERATOR_BASE_URL is invalid");
   }
-  if (process.env.NODE_ENV === "production" && !url.hostname.toLowerCase().endsWith(".railway.internal")) {
+  if (production && !url.hostname.toLowerCase().endsWith(".railway.internal")) {
     throw new Error("Production generator intake requires the Railway private-network hostname");
   }
   return url.origin;
+}
+
+function generatorBaseUrl(): string {
+  return validateGeneratorBaseUrl(env("GENERATOR_BASE_URL") || DEFAULT_GENERATOR_URL);
 }
 
 async function generatorJson(path: string): Promise<any> {
@@ -213,7 +216,7 @@ async function findAssetBySourceJob(jobId: string): Promise<Row | null> {
   return rows?.[0] || null;
 }
 
-function safeGeneratorFilename(value: unknown): string | null {
+export function safeGeneratorFilename(value: unknown): string | null {
   if (typeof value !== "string" || value.length < 5 || value.length > 180) return null;
   if (value !== value.trim() || value === "." || value === ".." || value.includes("/") || value.includes(String.fromCharCode(92))) return null;
   if (!value.toLowerCase().endsWith(".mp4") || !/^[a-zA-Z0-9._-]+$/.test(value.slice(0, -4))) return null;
@@ -342,7 +345,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   }, "intake:" + jobId);
 
   let status = "received";
-  if (env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")) {
+  if (env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID") && env("TELEGRAM_APPROVER_USER_ID") && env("TELEGRAM_WEBHOOK_SECRET")) {
     try {
       const sent = await sendTelegramApproval(asset);
       await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
