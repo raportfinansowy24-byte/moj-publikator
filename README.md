@@ -66,7 +66,7 @@ Publication requires all of:
 
 The Postiz adapter writes a durable per-integration idempotency record before any upload or post request. Existing or ambiguous attempts are not replayed automatically; they require reconciliation. YouTube defaults to `private` and TikTok to `SELF_ONLY`; these defaults do not replace the required human approval or publication gates. Instagram's Postiz API settings do not expose an equivalent private visibility mode, so the route must remain disabled until the operator explicitly enables the approved production workflow.
 
-The read-only status endpoint calls only `GET /integrations`. Reconciliation calls only `GET /posts` and accepts exactly one matching post for the configured integration, exact content and bounded time window. It never replays an upload or create-post request. The code does not create drafts during tests, does not upload real media during verification, and does not call Postiz from the Telegram approval webhook.
+The read-only status endpoint calls `GET /is-connected` and `GET /integrations` only. Reconciliation calls only `GET /posts` and accepts exactly one matching post for the configured integration, exact content and bounded time window. It never replays an upload or create-post request. The code does not create drafts during tests, does not upload real media during verification, and does not call Postiz from the Telegram approval webhook.
 
 ## Legacy native publisher code
 
