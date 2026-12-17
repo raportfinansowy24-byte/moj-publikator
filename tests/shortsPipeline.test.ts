@@ -394,3 +394,40 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
     globalThis.fetch = originalFetch;
   }
 });
+
+
+testCase("Postiz publication remains locked unless the independent Postiz kill switch is enabled", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-key",
+    POSTIZ_AUTO_PUBLISH: "true",
+    SHORTS_PUBLICATION_ARMED: "true",
+    POSTIZ_PUBLICATION_ENABLED: null
+  }, async () => {
+    const response = await handleShortsRequest(
+      new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-postiz", {
+        method: "POST",
+        headers: { "x-agent-api-key": "test-agent-key" }
+      }),
+      new URL("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-postiz")
+    );
+    assert.equal(response?.status, 423);
+  });
+});
+
+testCase("Legacy native publishing stays disabled without its explicit legacy override", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-key",
+    NATIVE_YOUTUBE_AUTO_PUBLISH: "true",
+    SHORTS_PUBLICATION_ARMED: "true",
+    RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS: null
+  }, async () => {
+    const response = await handleShortsRequest(
+      new Request("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-youtube-native", {
+        method: "POST",
+        headers: { "x-agent-api-key": "test-agent-key" }
+      }),
+      new URL("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-youtube-native")
+    );
+    assert.equal(response?.status, 423);
+  });
+});
