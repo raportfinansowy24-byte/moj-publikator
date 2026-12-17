@@ -1232,7 +1232,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       return json({ ok: true, status: result.status, reason });
     } catch (error) { return json({ error: safeError(error) }, 502); }
   }
-  const postizPublishMatch = /^\\/v1\\/shorts\\/([0-9a-f-]{36})\\/publish-postiz$/.exec(url.pathname);
+  const postizPublishMatch = new RegExp("^/v1/shorts/([0-9a-f-]{36})/publish-postiz$").exec(url.pathname);
   if (request.method === "POST" && postizPublishMatch) {
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
     if (!postizEnabled()) return json({ error: "Postiz publication is disabled by the independent safety switches" }, 423);
