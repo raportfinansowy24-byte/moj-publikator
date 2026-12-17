@@ -44,12 +44,12 @@ export function parsePostizIntegrations(raw: string): PostizIntegrationMap {
     }
     result[platform] = id;
   }
-  if (!Object.keys(result).length) throw new Error("POSTIZ_INTEGRATIONS has no supported platform IDs");
   for (const key of Object.keys(input)) {
     if (!["youtube", "tiktok", "instagram"].includes(key)) {
       throw new Error("POSTIZ_INTEGRATIONS contains an unsupported platform key");
     }
   }
+  if (!Object.keys(result).length) throw new Error("POSTIZ_INTEGRATIONS has no supported platform IDs");
   return result;
 }
 
