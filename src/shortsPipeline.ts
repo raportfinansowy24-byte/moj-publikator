@@ -1233,14 +1233,37 @@ async function telegramWebhook(request: Request): Promise<Response> {
   });
   if (!updated?.length) return json({ ok: true });
   await addEvent(assetId, "telegram_" + next, "pending_approval", next, { telegram_user_id: senderId }, String(callback.id));
-  await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: next === "approved" ? "Akceptacja zapisana." : "Materiał odrzucony." });
+  let postizStatus: string | null = null;
+  if (next === "approved" && postizEnabled()) {
+    try {
+      const publication = await publishApprovedAssetToPostiz(updated[0] || { ...asset, status: "approved" });
+      postizStatus = String(publication.status || "needs_reconciliation");
+    } catch (error) {
+      postizStatus = "needs_reconciliation";
+      try {
+        await addEvent(assetId, "postiz_auto_dispatch_failed", "approved", "approved", {
+          error: safeError(error),
+          telegram_callback_id: String(callback.id)
+        }, "postiz-auto-failed:" + String(callback.id));
+      } catch {
+        // Telegram approval remains durable even if secondary error logging fails.
+      }
+    }
+  }
+  const approvalMessage = next !== "approved"
+    ? "Materiał odrzucony."
+    : postizStatus === "published"
+      ? "Akceptacja zapisana. Postiz potwierdził publikację."
+      : postizStatus
+        ? "Akceptacja zapisana. Publikacja wymaga weryfikacji; materiał nie będzie wysyłany ponownie automatycznie."
+        : "Akceptacja zapisana. Automatyczna publikacja Postiz jest wyłączona.";
+  await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: approvalMessage });
   await telegram("editMessageCaption", {
     chat_id: chatId, message_id: Number(callback.message?.message_id),
-    caption: (next === "approved" ? "ZATWIERDZONO\\n" : "ODRZUCONO\\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\\n\\n" + (next === "approved" ? "Akceptacja zapisana. Publikacja przez Postiz pozostaje osobno zablokowana do czasu świadomego uruchomienia." : "Materiał nie zostanie opublikowany."),
+    caption: (next === "approved" ? "ZATWIERDZONO\\n" : "ODRZUCONO\\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\\n\\n" + approvalMessage,
     reply_markup: { inline_keyboard: [] }
   });
-  // Approval and platform-specific consent are separate decisions. Neither triggers publishing.
-  return json({ ok: true });
+  return json({ ok: true, postiz_status: postizStatus });
 }
 
 export async function handleShortsRequest(request: Request, url: URL): Promise<Response | null> {
