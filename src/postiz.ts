@@ -142,3 +142,34 @@ export function buildPostizPayload(input: {
     }]
   };
 }
+
+
+export function findUniquePostizPost(input: {
+  posts: unknown;
+  integrationId: string;
+  content: string;
+  createdAt: string;
+  windowMs?: number;
+}): { post: Record<string, any> | null; candidates: number } {
+  const rows = Array.isArray(input.posts)
+    ? input.posts
+    : input.posts && typeof input.posts === "object" && Array.isArray((input.posts as any).posts)
+      ? (input.posts as any).posts
+      : [];
+  const createdAt = Date.parse(input.createdAt);
+  if (!Number.isFinite(createdAt)) return { post: null, candidates: 0 };
+  const windowMs = input.windowMs ?? 10 * 60 * 1000;
+  const matches = rows.filter((item: any) => {
+    if (!item || typeof item !== "object") return false;
+    const integration = typeof item.integration === "string" ? item.integration : item.integration?.id;
+    const publishedAt = Date.parse(String(item.publishDate || ""));
+    return integration === input.integrationId
+      && item.content === input.content
+      && Number.isFinite(publishedAt)
+      && publishedAt >= createdAt - 2 * 60 * 1000
+      && publishedAt <= createdAt + windowMs;
+  });
+  return matches.length === 1
+    ? { post: matches[0], candidates: 1 }
+    : { post: null, candidates: matches.length };
+}
