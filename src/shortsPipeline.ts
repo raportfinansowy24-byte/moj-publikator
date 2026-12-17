@@ -1235,6 +1235,7 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     return json({
       publisher_supabase_configured: Boolean(env("SUPABASE_URL") && env("SUPABASE_SERVICE_ROLE_KEY")),
       generator_supabase_configured: Boolean(env("GENERATOR_SUPABASE_SERVICE_ROLE_KEY")),
+      generator_assembly_read_enabled: env("GENERATOR_ASSEMBLY_READ_ENABLED") === "true",
       telegram_configured: Boolean(env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID") && env("TELEGRAM_APPROVER_USER_ID") && env("TELEGRAM_WEBHOOK_SECRET")),
       publication_armed: env("SHORTS_PUBLICATION_ARMED") === "true",
       youtube_native_enabled: isNativeYouTubePublishingEnabled(),
@@ -1252,6 +1253,9 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
   }
   if (request.method === "POST" && url.pathname === "/v1/shorts/sync") {
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (env("GENERATOR_ASSEMBLY_READ_ENABLED") !== "true") {
+      return json({ error: "Generator assembly intake is disabled until the protected export path is explicitly verified" }, 423);
+    }
     return syncCompletedJobs();
   }
   if (request.method === "GET" && url.pathname === "/v1/telegram/status") {
