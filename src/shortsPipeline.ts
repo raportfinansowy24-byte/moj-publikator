@@ -6,7 +6,7 @@ import { reconcileYouTubeResumableUpload } from "./youtube.ts";
 import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
 import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
 import { publishApprovedInstagramReel } from "./nativeInstagramPublisher.ts";
-import { buildPostizPayload, findUniquePostizPost, isPostizPublicationEnabled, normalizePostizBaseUrl, parsePostizIntegrations, type PostizPlatform } from "./postiz.ts";
+import { buildPostizPayload, findUniquePostizPost, isPostizPublicationEnabled, normalizePostizBaseUrl, parsePostizIntegrations, summarizePostizIntegrations, type PostizPlatform } from "./postiz.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -1333,6 +1333,23 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       await addEvent(asset.id, "native_youtube_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, result: result.status, received_bytes: result.status === "incomplete" ? result.receivedBytes : null });
       return json({ ok: true, status: result.status, reason });
     } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+  if (request.method === "GET" && url.pathname === "/v1/postiz/status") {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    if (!env("POSTIZ_API_KEY")) return json({ configured: false, reachable: false, integrations: [] });
+    try {
+      const configured = parsePostizIntegrations(env("POSTIZ_INTEGRATIONS"));
+      const remote = await postizRequest("/integrations");
+      const integrations = summarizePostizIntegrations(configured, remote);
+      return json({
+        configured: true,
+        reachable: true,
+        integrations,
+        allConfiguredChannelsConnected: integrations.length > 0 && integrations.every((item) => item.connected && !item.disabled)
+      });
+    } catch (error) {
+      return json({ configured: true, reachable: false, error: safeError(error) }, 502);
+    }
   }
   const postizReconcileMatch = new RegExp("^/v1/shorts/([0-9a-f-]{36})/reconcile-postiz$").exec(url.pathname);
   if (request.method === "POST" && postizReconcileMatch) {
