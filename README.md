@@ -41,7 +41,7 @@ For a matched job, the publisher checks the job record, exact filename/path, HTT
 
 Telegram approval is required before Postiz handoff. The webhook validates the configured webhook secret, chat ID and approver user ID. The asset's approved checksum and metadata checksum must still match before publication can be attempted. A rejected asset is never eligible for publication.
 
-The approval callback only records the human decision. It does not call Postiz and does not publish automatically.
+The approval callback records the human decision first. It invokes Postiz only when all three independent server-side switches are `true`; otherwise it stops at `approved`. The current production configuration does not contain the new `POSTIZ_PUBLICATION_ENABLED` switch, so approval alone cannot trigger a post. The explicit authenticated Postiz route is also available for controlled manual handoff after approval.
 
 ## Postiz contract
 
