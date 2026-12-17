@@ -12,7 +12,10 @@ import {
   timestampFromRunId,
   safeGeneratorFilename,
   validateGeneratorBaseUrl,
-  shouldReprocessMetadataMissing
+  shouldReprocessMetadataMissing,
+  missingExportFields,
+  readQaStatus,
+  dispatchTelegramApproval
 } from "../src/shortsPipeline.ts";
 
 
@@ -281,4 +284,113 @@ testCase("metadata-missing assets can resume intake when the existing metadata l
   assert.equal(shouldReprocessMetadataMissing("pending_approval"), false);
   assert.equal(shouldReprocessMetadataMissing("approved"), false);
   assert.equal(shouldReprocessMetadataMissing(null), false);
+});
+
+
+testCase("incomplete generator export fields are reported without guessing values", () => {
+  assert.deepEqual(
+    missingExportFields({ output_filename: "short.mp4", output_url: null, duration_seconds: null }),
+    ["output_url", "duration_seconds"]
+  );
+  assert.deepEqual(
+    missingExportFields({ output_filename: null, output_url: null, duration_seconds: 12 }),
+    ["output_filename", "output_url"]
+  );
+  assert.deepEqual(missingExportFields({ output_filename: "short.mp4", output_url: "/file", duration_seconds: 12 }), []);
+});
+
+testCase("Telegram QA caption reads the QA report from the stored assembly path", () => {
+  assert.equal(readQaStatus({ render: { assembly: { qaReport: { status: "passed" } } } }), "passed");
+  assert.equal(readQaStatus({ render: { assembly: { qaReport: { status: "blocked" } } } }), "blocked");
+  assert.equal(readQaStatus({ render: { qaReport: { status: "passed" } } }), "not_reported");
+  assert.equal(readQaStatus(null), "not_reported");
+});
+
+testCase("Telegram callback can approve while sendVideo is still awaiting its response", async () => {
+  const asset = {
+    id: "123e4567-e89b-12d3-a456-426614174000",
+    status: "received",
+    filename: "review.mp4",
+    size_bytes: 2048,
+    storage_path: "job/review.mp4",
+    sha256: "a".repeat(64),
+    metadata: { scriptTitle: "Reviewed short", socialMeta }
+  };
+  const originalFetch = globalThis.fetch;
+  let callbackHandled = false;
+  const response = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || "GET").toUpperCase();
+    if (url.includes("/storage/v1/object/authenticated/")) {
+      return new Response(new Uint8Array([0, 1, 2, 3]), { status: 200 });
+    }
+    if (url.includes("/rest/v1/shorts_events")) return response([], 201);
+    if (url.includes("/rest/v1/shorts_assets")) {
+      if (method === "PATCH") {
+        const body = JSON.parse(String(init?.body || "{}"));
+        if (url.includes("status=eq.received")) {
+          if (asset.status !== "received") return response([]);
+          Object.assign(asset, body);
+          return response([asset]);
+        }
+        if (url.includes("status=eq.pending_approval")) {
+          if (asset.status !== "pending_approval") return response([]);
+          Object.assign(asset, body);
+          return response([asset]);
+        }
+        if (url.includes("telegram_message_id=is.null")) {
+          if (asset.telegram_message_id == null) Object.assign(asset, body);
+          return response([]);
+        }
+        return response([]);
+      }
+      if (url.includes("select=status")) return response([{ status: asset.status }]);
+      return response([asset]);
+    }
+    if (url.includes("api.telegram.org") && url.endsWith("/sendVideo")) {
+      assert.equal(asset.status, "pending_approval", "status must be claimed before Telegram can deliver the callback");
+      const webhook = new Request("https://publisher.test/v1/telegram/webhook", {
+        method: "POST",
+        headers: {
+          "x-telegram-bot-api-secret-token": "test-webhook-secret",
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          callback_query: {
+            id: "callback-1",
+            data: "rf24:approve:" + asset.id,
+            from: { id: 777 },
+            message: { message_id: 456, chat: { id: -1001 } }
+          }
+        })
+      });
+      const callbackResponse = await handleShortsRequest(webhook, new URL(webhook.url));
+      assert.equal(callbackResponse?.status, 200);
+      callbackHandled = true;
+      return response({ ok: true, result: { message_id: 456, chat: { id: -1001 } } });
+    }
+    if (url.includes("api.telegram.org")) return response({ ok: true, result: {} });
+    throw new Error("Unexpected test fetch: " + url);
+  }) as typeof fetch;
+  try {
+    await withEnv({
+      TELEGRAM_BOT_TOKEN: "test-telegram-token",
+      TELEGRAM_CHAT_ID: "-1001",
+      TELEGRAM_APPROVER_USER_ID: "777",
+      TELEGRAM_WEBHOOK_SECRET: "test-webhook-secret",
+      SUPABASE_URL: "https://publisher.test",
+      SUPABASE_SERVICE_ROLE_KEY: "test-db-secret"
+    }, async () => {
+      const result = await dispatchTelegramApproval(asset);
+      assert.equal(callbackHandled, true);
+      assert.equal(result.status, "pending_approval");
+      assert.equal(asset.status, "approved", "send completion must not overwrite the concurrent approval");
+      assert.equal(asset.telegram_message_id, 456);
+      assert.equal(asset.approved_by, "777");
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
