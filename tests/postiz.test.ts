@@ -143,9 +143,19 @@ test("Postiz read-only status matches configured channels without exposing integ
     { id: "tt-1", name: "RF24 TikTok", identifier: "tiktok", disabled: true }
   ]);
   assert.deepEqual(summary, [
-    { platform: "youtube", configured: true, connected: true, name: "RF24 YouTube", disabled: false },
-    { platform: "tiktok", configured: true, connected: true, name: "RF24 TikTok", disabled: true },
-    { platform: "instagram", configured: true, connected: false, name: null, disabled: false }
+    { platform: "youtube", configured: true, connected: true, provider: "youtube", name: "RF24 YouTube", disabled: false },
+    { platform: "tiktok", configured: true, connected: true, provider: "tiktok", name: "RF24 TikTok", disabled: true },
+    { platform: "instagram", configured: true, connected: false, provider: null, name: null, disabled: false }
   ]);
   assert.equal(JSON.stringify(summary).includes("yt-1"), false);
+});
+
+
+test("Postiz integration ID cannot be assigned to the wrong platform", () => {
+  const summary = summarizePostizIntegrations(
+    { youtube: "channel-1" },
+    [{ id: "channel-1", name: "Wrong channel", identifier: "tiktok", disabled: false }]
+  );
+  assert.equal(summary[0].connected, false);
+  assert.equal(summary[0].provider, "tiktok");
 });
