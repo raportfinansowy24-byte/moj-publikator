@@ -24,7 +24,7 @@ Existing `/v1` routes require `x-agent-api-key`.
 - `POST /v1/shorts/:id/publish-postiz` — explicit authenticated Postiz handoff for an unchanged, human-approved asset. This route is blocked unless all three independent server-side switches are `true`.
 - `POST /v1/shorts/:id/reconcile-postiz` — read-only Postiz post lookup for an ambiguous attempt; it never re-uploads or republishes.
 
-There is no scheduler or background polling loop. Sync, webhook registration and Postiz handoff are explicit authenticated requests.
+There is no scheduler or background polling loop. Sync, webhook registration and Postiz handoff are explicit authenticated requests. Generator sync additionally requires `GENERATOR_ASSEMBLY_READ_ENABLED=true`; this remains unset until the protected export path is verified, because the generator's legacy assembly GET routes were found without authentication middleware.
 
 ## Generator integration
 
