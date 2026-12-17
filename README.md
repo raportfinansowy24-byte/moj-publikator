@@ -20,7 +20,9 @@ Existing `/v1` routes require `x-agent-api-key`.
 - `GET /v1/telegram/status` — read-only bot and webhook status.
 - `POST /v1/telegram/register` — explicit webhook registration; never called automatically.
 - `POST /v1/shorts/:id/request-approval` — manually retries Telegram delivery for an asset still in `received`.
+- `GET /v1/postiz/status` — read-only Postiz channel connectivity check; it never creates posts or uploads media.
 - `POST /v1/shorts/:id/publish-postiz` — explicit authenticated Postiz handoff for an unchanged, human-approved asset. This route is blocked unless all three independent server-side switches are `true`.
+- `POST /v1/shorts/:id/reconcile-postiz` — read-only Postiz post lookup for an ambiguous attempt; it never re-uploads or republishes.
 
 There is no scheduler or background polling loop. Sync, webhook registration and Postiz handoff are explicit authenticated requests.
 
@@ -63,7 +65,7 @@ Publication requires all of:
 
 The Postiz adapter writes a durable per-integration idempotency record before any upload or post request. Existing or ambiguous attempts are not replayed automatically; they require reconciliation. YouTube defaults to `private` and TikTok to `SELF_ONLY`; these defaults do not replace the required human approval or publication gates. Instagram's Postiz API settings do not expose an equivalent private visibility mode, so the route must remain disabled until the operator explicitly enables the approved production workflow.
 
-The code does not create drafts during tests, does not upload real media during verification, and does not call Postiz from the Telegram approval webhook.
+The read-only status endpoint calls only `GET /integrations`. Reconciliation calls only `GET /posts` and accepts exactly one matching post for the configured integration, exact content and bounded time window. It never replays an upload or create-post request. The code does not create drafts during tests, does not upload real media during verification, and does not call Postiz from the Telegram approval webhook.
 
 ## Legacy native publisher code
 
