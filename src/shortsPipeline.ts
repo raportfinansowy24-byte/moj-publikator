@@ -552,10 +552,12 @@ export async function dispatchTelegramApproval(asset: Row): Promise<{ status: st
         })
       }
     );
-    await addEvent(asset.id, "approval_delivery_confirmed", "pending_approval", "pending_approval", {
+    const current = await publisherDb("shorts_assets?select=status&id=eq." + encodeURIComponent(asset.id) + "&limit=1");
+    const currentStatus = current?.[0]?.status || "pending_approval";
+    await addEvent(asset.id, "approval_delivery_confirmed", "pending_approval", currentStatus, {
       telegram_message_id: sent.messageId
     });
-    return { status: "pending_approval" };
+    return { status: currentStatus };
   } catch (error) {
     const deliveryUnknown = telegramAccepted || Boolean((error as any)?.deliveryUnknown);
     if (deliveryUnknown) {
