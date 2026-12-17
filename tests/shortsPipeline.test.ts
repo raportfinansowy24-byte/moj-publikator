@@ -380,9 +380,12 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
       TELEGRAM_CHAT_ID: "-1001",
       TELEGRAM_APPROVER_USER_ID: "777",
       TELEGRAM_WEBHOOK_SECRET: "test-webhook-secret",
-      POSTIZ_PUBLICATION_ENABLED: null,
-      POSTIZ_AUTO_PUBLISH: null,
-      SHORTS_PUBLICATION_ARMED: null,
+      NODE_ENV: "test",
+      POSTIZ_PUBLICATION_ENABLED: "true",
+      POSTIZ_AUTO_PUBLISH: "true",
+      SHORTS_PUBLICATION_ARMED: "true",
+      POSTIZ_API_KEY: "test-postiz-key",
+      POSTIZ_INTEGRATIONS: '{"youtube":"yt-1"}',
       SUPABASE_URL: "https://publisher.test",
       SUPABASE_SERVICE_ROLE_KEY: "test-db-secret"
     }, async () => {
