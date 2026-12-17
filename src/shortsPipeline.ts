@@ -596,7 +596,9 @@ async function telegram(method: string, payload: Row): Promise<any> {
 }
 
 function isNativeYouTubePublishingEnabled(): boolean {
-  return env("NATIVE_YOUTUBE_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+  return env("RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS") === "true"
+    && env("NATIVE_YOUTUBE_AUTO_PUBLISH") === "true"
+    && env("SHORTS_PUBLICATION_ARMED") === "true";
 }
 
 async function publishApprovedAssetToNativeYouTube(asset: Row): Promise<Row> {
@@ -667,7 +669,9 @@ async function publishApprovedAssetToNativeYouTube(asset: Row): Promise<Row> {
 
 
 function isNativeTikTokPublishingEnabled(): boolean {
-  return env("NATIVE_TIKTOK_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+  return env("RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS") === "true"
+    && env("NATIVE_TIKTOK_AUTO_PUBLISH") === "true"
+    && env("SHORTS_PUBLICATION_ARMED") === "true";
 }
 
 async function publishApprovedAssetToNativeTikTok(asset: Row): Promise<Row> {
@@ -746,7 +750,9 @@ async function publishApprovedAssetToNativeTikTok(asset: Row): Promise<Row> {
 }
 
 function isNativeInstagramPublishingEnabled(): boolean {
-  return env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true";
+  return env("RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS") === "true"
+    && env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true"
+    && env("SHORTS_PUBLICATION_ARMED") === "true";
 }
 
 async function createInstagramSignedMediaUrl(asset: Row): Promise<string> {
@@ -1117,12 +1123,8 @@ async function telegramWebhook(request: Request): Promise<Response> {
   await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: next === "approved" ? "Akceptacja zapisana." : "Materiał odrzucony." });
   await telegram("editMessageCaption", {
     chat_id: chatId, message_id: Number(callback.message?.message_id),
-    caption: (next === "approved" ? "ZATWIERDZONO\n" : "ODRZUCONO\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\n\n" + (next === "approved" ? "Akceptacja zapisana. Wybierz platformy, na które wyrażasz osobną zgodę. Publikacja nie uruchomi się automatycznie." : "Materiał nie zostanie opublikowany."),
-    reply_markup: next === "approved" ? { inline_keyboard: [
-      [{ text: "Zgoda YouTube (prywatnie)", callback_data: "rf24:consent:youtube:" + assetId }],
-      [{ text: "Zgoda TikTok (prywatnie)", callback_data: "rf24:consent:tiktok:" + assetId }],
-      [{ text: "Zgoda Instagram: " + (env("INSTAGRAM_ACCOUNT_LABEL") || "konto nieustawione"), callback_data: "rf24:consent:instagram:" + assetId }]
-    ] } : { inline_keyboard: [] }
+    caption: (next === "approved" ? "ZATWIERDZONO\\n" : "ODRZUCONO\\n") + String(asset.metadata.scriptTitle || asset.filename || "").slice(0, 180) + "\\n\\n" + (next === "approved" ? "Akceptacja zapisana. Publikacja przez Postiz pozostaje osobno zablokowana do czasu świadomego uruchomienia." : "Materiał nie zostanie opublikowany."),
+    reply_markup: { inline_keyboard: [] }
   });
   // Approval and platform-specific consent are separate decisions. Neither triggers publishing.
   return json({ ok: true });
@@ -1139,7 +1141,8 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       youtube_native_enabled: isNativeYouTubePublishingEnabled(),
       tiktok_native_enabled: isNativeTikTokPublishingEnabled(),
       tiktok_creator_configured: Boolean(env("TIKTOK_CREATOR_USERNAME") && env("TIKTOK_ACCESS_TOKEN")),
-      instagram_native_enabled: env("NATIVE_INSTAGRAM_AUTO_PUBLISH") === "true" && env("SHORTS_PUBLICATION_ARMED") === "true",
+      instagram_native_enabled: isNativeInstagramPublishingEnabled(),
+      legacy_native_publishers_enabled: env("RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS") === "true",
       instagram_account_configured: Boolean(env("INSTAGRAM_ACCOUNT_LABEL") && env("INSTAGRAM_ACCESS_TOKEN") && env("INSTAGRAM_USER_ID")),
       postiz_configured: Boolean(env("POSTIZ_API_KEY") && env("POSTIZ_INTEGRATIONS")),
       postiz_publication_enabled: postizEnabled(),
