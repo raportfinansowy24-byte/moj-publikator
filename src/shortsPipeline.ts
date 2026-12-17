@@ -342,7 +342,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   }, "intake:" + jobId);
 
   let status = "received";
-  if (env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID")) {
+  if (env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID") && env("TELEGRAM_APPROVER_USER_ID") && env("TELEGRAM_WEBHOOK_SECRET")) {
     try {
       const sent = await sendTelegramApproval(asset);
       await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
