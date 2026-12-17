@@ -216,6 +216,11 @@ async function findAssetBySourceJob(jobId: string): Promise<Row | null> {
   return rows?.[0] || null;
 }
 
+export function shouldReprocessMetadataMissing(status: unknown): boolean {
+  return status === "metadata_missing";
+}
+
+
 export function safeGeneratorFilename(value: unknown): string | null {
   if (typeof value !== "string" || value.length < 5 || value.length > 180) return null;
   if (value !== value.trim() || value === "." || value === ".." || value.includes("/") || value.includes(String.fromCharCode(92))) return null;
@@ -267,7 +272,9 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   if (!filename || !job.output_url) throw new Error("Generator job has no safe MP4 filename or output URL");
 
   const existing = await findAssetBySourceJob(jobId);
-  if (existing) return { jobId, result: "duplicate", assetId: existing.id, status: existing.status };
+  if (existing && !shouldReprocessMetadataMissing(existing.status)) {
+    return { jobId, result: "duplicate", assetId: existing.id, status: existing.status };
+  }
 
   const match = findUniquePipelineRun(jobId, runs, Number(env("GENERATOR_METADATA_MATCH_WINDOW_MS")) || DEFAULT_MATCH_WINDOW_MS);
   if (!match.run) {
@@ -321,8 +328,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
       renderStatus: assembly.renderStatus ?? null
     }
   };
-  const { asset, inserted } = await createIntakeAsset({
-    source_job_id: jobId,
+  const intakePayload = {
     source_pipeline_run_id: run.id,
     source_output_url: job.output_url,
     filename,
@@ -332,11 +338,38 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
     storage_bucket: BUCKET,
     storage_path: storagePath,
     metadata,
-    status: "received"
-  });
+    status: "received",
+    updated_at: new Date().toISOString()
+  };
+  let asset: Row;
+  let inserted = false;
+  if (existing) {
+    const upgraded = await publisherDb(
+      "shorts_assets?id=eq." + encodeURIComponent(existing.id) + "&status=eq.metadata_missing",
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(intakePayload)
+      }
+    );
+    if (upgraded?.[0]) {
+      asset = upgraded[0];
+      inserted = true;
+    } else {
+      const current = await findAssetBySourceJob(jobId);
+      return { jobId, result: "duplicate", assetId: current?.id || existing.id, status: current?.status || existing.status };
+    }
+  } else {
+    const created = await createIntakeAsset({
+      source_job_id: jobId,
+      ...intakePayload
+    });
+    asset = created.asset;
+    inserted = created.inserted;
+  }
   if (!inserted) return { jobId, result: "duplicate", assetId: asset.id, status: asset.status };
 
-  await addEvent(asset.id, "asset_received", null, "received", {
+  await addEvent(asset.id, "asset_received", existing ? "metadata_missing" : null, "received", {
     source_job_id: jobId,
     source_pipeline_run_id: run.id,
     sha256: digest,

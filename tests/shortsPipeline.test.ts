@@ -11,7 +11,8 @@ import {
   timestampFromJobId,
   timestampFromRunId,
   safeGeneratorFilename,
-  validateGeneratorBaseUrl
+  validateGeneratorBaseUrl,
+  shouldReprocessMetadataMissing
 } from "../src/shortsPipeline.ts";
 
 
@@ -271,4 +272,13 @@ testCase("production generator base URL requires a Railway private hostname", ()
     validateGeneratorBaseUrl("https://remix-bankier-flow-studio-do-pixabay-production.up.railway.app", false),
     "https://remix-bankier-flow-studio-do-pixabay-production.up.railway.app"
   );
+});
+
+
+testCase("metadata-missing assets can resume intake when the existing metadata later becomes available", () => {
+  assert.equal(shouldReprocessMetadataMissing("metadata_missing"), true);
+  assert.equal(shouldReprocessMetadataMissing("received"), false);
+  assert.equal(shouldReprocessMetadataMissing("pending_approval"), false);
+  assert.equal(shouldReprocessMetadataMissing("approved"), false);
+  assert.equal(shouldReprocessMetadataMissing(null), false);
 });
