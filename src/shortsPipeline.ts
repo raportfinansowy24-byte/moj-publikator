@@ -6,7 +6,7 @@ import { reconcileYouTubeResumableUpload } from "./youtube.ts";
 import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
 import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
 import { publishApprovedInstagramReel } from "./nativeInstagramPublisher.ts";
-import { buildPostizPayload, isPostizPublicationEnabled, normalizePostizBaseUrl, parsePostizIntegrations, type PostizPlatform } from "./postiz.ts";
+import { buildPostizPayload, findUniquePostizPost, isPostizPublicationEnabled, normalizePostizBaseUrl, parsePostizIntegrations, type PostizPlatform } from "./postiz.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -912,7 +912,7 @@ async function markPostizPublication(id: string, patch: Row): Promise<void> {
 
 async function publishApprovedAssetToPostiz(asset: Row): Promise<Row> {
   if (!postizEnabled()) throw new Error("Postiz publication is disabled by the independent safety switches");
-  if (asset.status !== "approved" || !approvalMatchesAsset(asset)) {
+  if ((asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset)) {
     throw new Error("Postiz publication requires an unchanged, human-approved MP4 and metadata");
   }
   if (!env("POSTIZ_API_KEY")) throw new Error("Postiz API key is not configured");
@@ -1033,7 +1033,7 @@ async function publishApprovedAssetToPostiz(asset: Row): Promise<Row> {
   }
   const allPublished = results.length > 0 && results.every((item) => item.status === "published" || item.status === "already_published");
   const nextStatus = allPublished ? "published" : "needs_reconciliation";
-  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&status=eq.approved", {
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&status=in.(approved,needs_reconciliation)", {
     method: "PATCH",
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
@@ -1045,6 +1045,105 @@ async function publishApprovedAssetToPostiz(asset: Row): Promise<Row> {
   } catch {
     // Per-integration publication rows remain the authoritative delivery ledger.
   }
+  return { status: nextStatus, results };
+}
+
+async function reconcilePostizAsset(asset: Row): Promise<Row> {
+  if ((asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset)) {
+    throw new Error("Postiz reconciliation requires an unchanged human-approved asset");
+  }
+  if (!env("POSTIZ_API_KEY")) throw new Error("Postiz API key is not configured");
+  const integrations = parsePostizIntegrations(env("POSTIZ_INTEGRATIONS"));
+  const rows = await publisherDb(
+    "shorts_publications?select=id,status,integration_id,postiz_post_id,media_id,media_path,created_at,reconciliation_attempt_count,idempotency_key&asset_id=eq." +
+    encodeURIComponent(asset.id) + "&provider=eq.postiz&status=in.(publishing,needs_reconciliation)"
+  );
+  const results: Row[] = [];
+  for (const publication of rows || []) {
+    if (Number(publication.reconciliation_attempt_count || 0) >= 10) {
+      results.push({ publicationId: publication.id, status: "manual_review_required", reason: "Reconciliation limit reached" });
+      continue;
+    }
+    const platform = (Object.entries(integrations).find(([, id]) => id === publication.integration_id)?.[0] || null) as PostizPlatform | null;
+    if (!platform || !publication.media_id || !publication.media_path) {
+      results.push({ publicationId: publication.id, status: "manual_review_required", reason: "Missing platform mapping or persisted Postiz media reference" });
+      continue;
+    }
+    const payload = buildPostizPayload({
+      platform,
+      integrationId: publication.integration_id,
+      media: { id: publication.media_id, path: publication.media_path },
+      metadata: asset.metadata.socialMeta as SocialMeta,
+      youtubeVisibility: env("POSTIZ_YOUTUBE_VISIBILITY") || "private",
+      tiktokPrivacyLevel: env("POSTIZ_TIKTOK_PRIVACY_LEVEL") || "SELF_ONLY",
+      instagramType: env("POSTIZ_INSTAGRAM_TYPE") || "instagram"
+    }) as any;
+    const expectedContent = payload.posts?.[0]?.value?.[0]?.content;
+    const createdAt = Date.parse(publication.created_at);
+    if (!expectedContent || !Number.isFinite(createdAt)) {
+      results.push({ publicationId: publication.id, status: "manual_review_required", reason: "Publication metadata or timestamp is unavailable" });
+      continue;
+    }
+    const startDate = new Date(createdAt - 120_000).toISOString();
+    const endDate = new Date(createdAt + 10 * 60_000).toISOString();
+    const query = new URLSearchParams({ startDate, endDate });
+    try {
+      const response = await postizRequest("/posts?" + query.toString());
+      const match = findUniquePostizPost({
+        posts: response,
+        integrationId: publication.integration_id,
+        content: expectedContent,
+        createdAt: publication.created_at
+      });
+      const attempts = Number(publication.reconciliation_attempt_count || 0) + 1;
+      if (match.post && typeof match.post.id === "string" && match.post.id) {
+        await markPostizPublication(publication.id, {
+          status: "published",
+          postiz_post_id: match.post.id,
+          published_at: match.post.publishDate || new Date().toISOString(),
+          reconciliation_attempt_count: attempts,
+          last_reconciled_at: new Date().toISOString(),
+          last_error: null
+        });
+        results.push({ publicationId: publication.id, platform, status: "published", postId: match.post.id });
+        try {
+          await addEvent(asset.id, "postiz_reconciled_" + platform, "needs_reconciliation", "published", {
+            publication_id: publication.id,
+            postiz_post_id: match.post.id,
+            reconciliation_attempt: attempts
+          }, "postiz-reconcile:" + publication.id);
+        } catch { /* Publication row is authoritative. */ }
+      } else {
+        const reason = match.candidates > 1
+          ? "Multiple Postiz posts match this integration, content and time window"
+          : "No matching Postiz post found; automatic re-publication remains blocked";
+        await markPostizPublication(publication.id, {
+          status: "needs_reconciliation",
+          reconciliation_attempt_count: attempts,
+          last_reconciled_at: new Date().toISOString(),
+          last_error: reason
+        });
+        results.push({ publicationId: publication.id, platform, status: "needs_reconciliation", candidates: match.candidates, reason });
+      }
+    } catch (error) {
+      const attempts = Number(publication.reconciliation_attempt_count || 0) + 1;
+      await markPostizPublication(publication.id, {
+        status: "needs_reconciliation",
+        reconciliation_attempt_count: attempts,
+        last_reconciled_at: new Date().toISOString(),
+        last_error: safeError(error)
+      });
+      results.push({ publicationId: publication.id, platform, status: "needs_reconciliation", error: safeError(error) });
+    }
+  }
+  const allRows = await publisherDb("shorts_publications?select=status&asset_id=eq." + encodeURIComponent(asset.id) + "&provider=eq.postiz");
+  const allPublished = (allRows || []).length > 0 && allRows.every((row: Row) => row.status === "published");
+  const nextStatus = allPublished ? "published" : "needs_reconciliation";
+  await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&status=in.(approved,needs_reconciliation)", {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() })
+  });
   return { status: nextStatus, results };
 }
 
@@ -1234,6 +1333,17 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       await addEvent(asset.id, "native_youtube_reconciliation_check", "needs_reconciliation", "needs_reconciliation", { publication_id: publication.id, result: result.status, received_bytes: result.status === "incomplete" ? result.receivedBytes : null });
       return json({ ok: true, status: result.status, reason });
     } catch (error) { return json({ error: safeError(error) }, 502); }
+  }
+  const postizReconcileMatch = new RegExp("^/v1/shorts/([0-9a-f-]{36})/reconcile-postiz$").exec(url.pathname);
+  if (request.method === "POST" && postizReconcileMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const rows = await publisherDb("shorts_assets?select=*&id=eq." + encodeURIComponent(postizReconcileMatch[1]) + "&limit=1");
+    const asset = rows?.[0];
+    if (!asset || (asset.status !== "approved" && asset.status !== "needs_reconciliation") || !approvalMatchesAsset(asset)) {
+      return json({ error: "Asset approval is missing or no longer matches the current MP4 and metadata" }, 409);
+    }
+    try { return json({ ok: true, ...(await reconcilePostizAsset(asset)) }); }
+    catch (error) { return json({ error: safeError(error) }, 502); }
   }
   const postizPublishMatch = new RegExp("^/v1/shorts/([0-9a-f-]{36})/publish-postiz$").exec(url.pathname);
   if (request.method === "POST" && postizPublishMatch) {
