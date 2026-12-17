@@ -535,9 +535,11 @@ async function dispatchTelegramApproval(asset: Row): Promise<{ status: string; d
     const current = await publisherDb("shorts_assets?select=status&id=eq." + encodeURIComponent(asset.id) + "&limit=1");
     return { status: current?.[0]?.status || "unknown" };
   }
-  await addEvent(asset.id, "approval_requested", "received", "pending_approval", {}, "approval-request:" + asset.id);
+  let telegramAccepted = false;
   try {
+    await addEvent(asset.id, "approval_requested", "received", "pending_approval", {});
     const sent = await sendTelegramApproval(asset);
+    telegramAccepted = true;
     await publisherDb(
       "shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&telegram_message_id=is.null",
       {
@@ -552,14 +554,14 @@ async function dispatchTelegramApproval(asset: Row): Promise<{ status: string; d
     );
     await addEvent(asset.id, "approval_delivery_confirmed", "pending_approval", "pending_approval", {
       telegram_message_id: sent.messageId
-    }, "approval-delivery:" + asset.id);
+    });
     return { status: "pending_approval" };
   } catch (error) {
-    const deliveryUnknown = Boolean((error as any)?.deliveryUnknown);
+    const deliveryUnknown = telegramAccepted || Boolean((error as any)?.deliveryUnknown);
     if (deliveryUnknown) {
       await addEvent(asset.id, "approval_delivery_unknown", "pending_approval", "pending_approval", {
         error: safeError(error)
-      }, "approval-unknown:" + asset.id);
+      });
       return { status: "pending_approval", deliveryUnknown: true };
     }
     const reverted = await publisherDb(
@@ -572,7 +574,7 @@ async function dispatchTelegramApproval(asset: Row): Promise<{ status: string; d
     );
     await addEvent(asset.id, "approval_delivery_failed", "pending_approval", reverted?.length ? "received" : "pending_approval", {
       error: safeError(error)
-    }, "approval-failed:" + asset.id);
+    });
     if (reverted?.length) return { status: "received" };
     const current = await publisherDb("shorts_assets?select=status&id=eq." + encodeURIComponent(asset.id) + "&limit=1");
     return { status: current?.[0]?.status || "pending_approval" };
