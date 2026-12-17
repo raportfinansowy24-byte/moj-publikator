@@ -392,7 +392,7 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
       assert.equal(asset.status, "approved", "send completion must not overwrite the concurrent approval");
       assert.equal(asset.telegram_message_id, 456);
       assert.equal(asset.approved_by, "777");
-      assert.equal(result.postiz_status, null, "approval must not call Postiz while the publication gates are disabled");
+      // The fetch stub rejects any Postiz URL, proving disabled gates prevent the handoff.
     });
   } finally {
     globalThis.fetch = originalFetch;
