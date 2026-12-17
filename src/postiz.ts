@@ -178,16 +178,19 @@ export function findUniquePostizPost(input: {
 export function summarizePostizIntegrations(
   configured: PostizIntegrationMap,
   remote: unknown
-): Array<{ platform: PostizPlatform; configured: boolean; connected: boolean; name: string | null; disabled: boolean }> {
+): Array<{ platform: PostizPlatform; configured: boolean; connected: boolean; provider: string | null; name: string | null; disabled: boolean }> {
   const rows = Array.isArray(remote) ? remote : [];
   return (["youtube", "tiktok", "instagram"] as const)
     .filter((platform) => Boolean(configured[platform]))
     .map((platform) => {
       const match = rows.find((row: any) => row && row.id === configured[platform]);
+      const provider = typeof match?.identifier === "string" ? match.identifier : null;
+      const expectedProviders = platform === "instagram" ? ["instagram", "instagram-standalone"] : [platform];
       return {
         platform,
         configured: true,
-        connected: Boolean(match),
+        connected: Boolean(match) && provider !== null && expectedProviders.includes(provider),
+        provider,
         name: typeof match?.name === "string" ? match.name : null,
         disabled: Boolean(match?.disabled)
       };
