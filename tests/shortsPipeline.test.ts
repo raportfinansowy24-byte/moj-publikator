@@ -524,3 +524,23 @@ testCase("Postiz status refuses an unapproved host before sending the API key", 
     globalThis.fetch = originalFetch;
   }
 });
+
+
+testCase("Postiz publication is impossible in test runtime even if every production switch is true", async () => {
+  await withEnv({
+    NODE_ENV: "test",
+    AGENT_API_KEY: "test-agent-key",
+    POSTIZ_PUBLICATION_ENABLED: "true",
+    POSTIZ_AUTO_PUBLISH: "true",
+    SHORTS_PUBLICATION_ARMED: "true",
+    POSTIZ_API_KEY: "test-postiz-key",
+    POSTIZ_INTEGRATIONS: '{"youtube":"yt-1"}'
+  }, async () => {
+    const url = new URL("https://publisher.test/v1/shorts/123e4567-e89b-12d3-a456-426614174000/publish-postiz");
+    const response = await handleShortsRequest(
+      new Request(url, { method: "POST", headers: { "x-agent-api-key": "test-agent-key" } }),
+      url
+    );
+    assert.equal(response?.status, 423);
+  });
+});
