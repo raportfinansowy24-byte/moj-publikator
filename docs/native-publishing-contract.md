@@ -1,6 +1,6 @@
-# Native social publishing contract
+# Legacy native social publishing contract — deprecated
 
-This document defines the native provider boundary for RF24. The legacy Postiz runtime has been removed. It is an implementation contract, not authorization to publish. All live publishing remains disabled until credentials, scopes, account eligibility and explicit operator approval are verified.
+This document describes a previous native-provider implementation. It is deprecated and is not the approved RF24 publication architecture. The approved flow is Telegram human approval followed by Postiz. Native runtime routes are hard-disabled unless the additional `RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS=true` override is explicitly set; that override is not configured in production. This document is retained only as historical implementation reference and is not authorization to publish.
 
 ## Shared invariants
 
@@ -65,4 +65,4 @@ Before enabling any provider, verify server-side:
 - account-specific publishing limits;
 - whether the provider supports the required upload transport for the existing MP4.
 
-A missing or insufficient capability is a hard disabled state, not a fallback to Postiz.
+A missing or insufficient capability is a hard disabled state. Do not enable these legacy native adapters as a fallback; Postiz is the approved provider.
