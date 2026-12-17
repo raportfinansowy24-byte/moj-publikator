@@ -431,3 +431,20 @@ testCase("Legacy native publishing stays disabled without its explicit legacy ov
     assert.equal(response?.status, 423);
   });
 });
+
+
+testCase("generator intake remains locked until protected export access is explicitly verified", async () => {
+  await withEnv({
+    AGENT_API_KEY: "test-agent-key",
+    GENERATOR_ASSEMBLY_READ_ENABLED: null
+  }, async () => {
+    const response = await handleShortsRequest(
+      new Request("https://publisher.test/v1/shorts/sync", {
+        method: "POST",
+        headers: { "x-agent-api-key": "test-agent-key" }
+      }),
+      new URL("https://publisher.test/v1/shorts/sync")
+    );
+    assert.equal(response?.status, 423);
+  });
+});
