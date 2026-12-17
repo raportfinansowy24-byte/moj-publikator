@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildPostizPayload,
+  findUniquePostizPost,
   isPostizPublicationEnabled,
   normalizePostizBaseUrl,
   parsePostizIntegrations
@@ -116,4 +117,19 @@ test("Postiz payload rejects untrusted media hosts and invalid platform settings
     metadata: socialMeta,
     youtubeVisibility: "everyone"
   }), /VISIBILITY/);
+});
+
+
+test("Postiz reconciliation requires one exact integration/content/time match", () => {
+  const createdAt = "2026-12-17T10:00:00.000Z";
+  const posts = [
+    { id: "p-1", content: "same content", publishDate: "2026-12-17T10:00:20.000Z", integration: { id: "yt-1" } },
+    { id: "p-2", content: "other content", publishDate: "2026-12-17T10:00:21.000Z", integration: { id: "yt-1" } },
+    { id: "p-3", content: "same content", publishDate: "2026-12-17T10:00:22.000Z", integration: { id: "tt-1" } },
+    { id: "p-4", content: "same content", publishDate: "2026-12-17T11:00:00.000Z", integration: { id: "yt-1" } }
+  ];
+  assert.equal(findUniquePostizPost({ posts, integrationId: "yt-1", content: "same content", createdAt }).post?.id, "p-1");
+  const duplicate = [...posts, { ...posts[0], id: "p-5" }];
+  assert.deepEqual(findUniquePostizPost({ posts: duplicate, integrationId: "yt-1", content: "same content", createdAt }), { post: null, candidates: 2 });
+  assert.deepEqual(findUniquePostizPost({ posts: [], integrationId: "yt-1", content: "same content", createdAt }), { post: null, candidates: 0 });
 });
