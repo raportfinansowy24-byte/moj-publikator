@@ -158,7 +158,7 @@ export async function generatorDbAll(path: string): Promise<Row[]> {
 
 export function validateGeneratorBaseUrl(value: string, production = process.env.NODE_ENV === "production"): string {
   const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
     throw new Error("GENERATOR_BASE_URL is invalid");
   }
   if (production && !url.hostname.toLowerCase().endsWith(".railway.internal")) {
@@ -299,7 +299,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   const contentType = (download.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (contentType !== "video/mp4") throw new Error("Generator download did not return video/mp4");
   const bytes = new Uint8Array(await download.arrayBuffer());
-  if (!isMp4(bytes)) throw new Error("Generator file failed MP4 signature or 100 MB size validation");
+  if (bytes.byteLength < 1024 || !isMp4(bytes)) throw new Error("Generator file failed MP4 signature, 1 KB minimum or 100 MB size validation");
   for (const expectedSize of [Number(job.file_size_bytes), Number(assembled.fileSizeBytes)]) {
     if (Number.isFinite(expectedSize) && expectedSize > 0 && expectedSize !== bytes.byteLength) {
       throw new Error("Downloaded MP4 size does not match generator metadata");
