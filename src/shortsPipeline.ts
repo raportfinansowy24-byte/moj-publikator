@@ -220,6 +220,18 @@ export function shouldReprocessMetadataMissing(status: unknown): boolean {
   return status === "metadata_missing";
 }
 
+export function missingExportFields(job: Row): string[] {
+  const missing: string[] = [];
+  if (typeof job.output_filename !== "string" || !job.output_filename.trim()) missing.push("output_filename");
+  if (typeof job.output_url !== "string" || !job.output_url.trim()) missing.push("output_url");
+  if (typeof job.duration_seconds !== "number" || !Number.isFinite(job.duration_seconds) || job.duration_seconds <= 0) missing.push("duration_seconds");
+  return missing;
+}
+
+export function readQaStatus(metadata: unknown): string {
+  const value = (metadata as Row | null)?.render?.assembly?.qaReport?.status;
+  return typeof value === "string" && value.trim() ? value : "not_reported";
+}
 
 export function safeGeneratorFilename(value: unknown): string | null {
   if (typeof value !== "string" || value.length < 5 || value.length > 180) return null;
@@ -263,13 +275,67 @@ async function recordMetadataMissing(job: Row, candidates: number): Promise<Row>
   return asset;
 }
 
+async function recordIncompleteExport(job: Row, missingFields: string[]): Promise<Row> {
+  const jobId = String(job.id);
+  const existing = await findAssetBySourceJob(jobId);
+  if (existing && !shouldReprocessMetadataMissing(existing.status)) return existing;
+  const metadata = {
+    scriptTitle: typeof job.title === "string" ? job.title : null,
+    metadataStatus: "incomplete_export",
+    missingExportFields: missingFields,
+    sourceShortMetadata: job.short_metadata ?? null
+  };
+  if (existing) {
+    const updated = await publisherDb(
+      "shorts_assets?id=eq." + encodeURIComponent(existing.id) + "&status=eq.metadata_missing",
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          source_output_url: job.output_url || null,
+          filename: job.output_filename || null,
+          metadata,
+          updated_at: new Date().toISOString()
+        })
+      }
+    );
+    return updated?.[0] || await findAssetBySourceJob(jobId) || existing;
+  }
+  const created = await createIntakeAsset({
+    source_job_id: jobId,
+    source_output_url: job.output_url || null,
+    filename: job.output_filename || null,
+    metadata,
+    status: "metadata_missing"
+  });
+  if (created.inserted) {
+    await addEvent(created.asset.id, "export_metadata_missing", null, "metadata_missing", {
+      source_job_id: jobId,
+      missing_fields: missingFields
+    }, "export-metadata:" + jobId);
+  }
+  return created.asset;
+}
+
 async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   const jobId = String(job.id || "");
   if (!timestampFromJobId(jobId) || job.status !== "completed") {
     throw new Error("Generator job identity or completion status is invalid");
   }
+  const missingFields = missingExportFields(job);
+  const blockingFields = missingFields.filter((field) => field === "output_filename" || field === "output_url");
+  if (blockingFields.length) {
+    const asset = await recordIncompleteExport(job, blockingFields);
+    return {
+      jobId,
+      result: "skipped_missing_export_metadata",
+      assetId: asset.id,
+      status: asset.status,
+      missingFields: blockingFields
+    };
+  }
   const filename = safeGeneratorFilename(job.output_filename);
-  if (!filename || !job.output_url) throw new Error("Generator job has no safe MP4 filename or output URL");
+  if (!filename) throw new Error("Generator job output filename is unsafe or invalid");
 
   const existing = await findAssetBySourceJob(jobId);
   if (existing && !shouldReprocessMetadataMissing(existing.status)) {
@@ -323,6 +389,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
     socialMeta: run.plan.socialMeta,
     metadataMatchDeltaMs: match.deltaMs,
     sourceShortMetadata: job.short_metadata ?? null,
+    exportWarnings: missingFields,
     render: {
       assembly: assembled,
       renderStatus: assembly.renderStatus ?? null
@@ -374,32 +441,14 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
     source_pipeline_run_id: run.id,
     sha256: digest,
     size_bytes: bytes.byteLength,
-    metadata_match_delta_ms: match.deltaMs
+    metadata_match_delta_ms: match.deltaMs,
+    missing_export_fields: missingFields
   }, "intake:" + jobId);
 
   let status = "received";
   if (env("TELEGRAM_BOT_TOKEN") && env("TELEGRAM_CHAT_ID") && env("TELEGRAM_APPROVER_USER_ID") && env("TELEGRAM_WEBHOOK_SECRET")) {
-    try {
-      const sent = await sendTelegramApproval(asset);
-      await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), {
-        method: "PATCH",
-        headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({
-          status: "pending_approval",
-          telegram_chat_id: sent.chatId,
-          telegram_message_id: sent.messageId,
-          updated_at: new Date().toISOString()
-        })
-      });
-      await addEvent(asset.id, "approval_requested", "received", "pending_approval", {
-        telegram_message_id: sent.messageId
-      }, "approval-request:" + jobId);
-      status = "pending_approval";
-    } catch (error) {
-      await addEvent(asset.id, "approval_delivery_failed", "received", "received", {
-        error: safeError(error)
-      }, "approval-failed:" + jobId);
-    }
+    const dispatch = await dispatchTelegramApproval(asset);
+    status = dispatch.status;
   }
 
   return { jobId, result: "imported", assetId: asset.id, status, sha256: digest, sizeBytes: bytes.byteLength };
@@ -428,7 +477,7 @@ async function sendTelegramApproval(asset: Row): Promise<{ chatId: string; messa
   const yt = meta.youtubeShorts;
   const baseCaption = [yt.title, yt.caption, yt.hashtags.join(" ")].filter(Boolean).join("\n\n").slice(0, 780);
   const matchDelta = Number(asset.metadata.metadataMatchDeltaMs);
-  const qaStatus = String(asset.metadata.render?.qaReport?.status || "not_reported");
+  const qaStatus = readQaStatus(asset.metadata);
   const caption = baseCaption + "\n\nDopasowanie metadanych: Δ " + matchDelta + " ms | QA: " + qaStatus;
   const form = new FormData();
   form.set("chat_id", chatId);
@@ -439,10 +488,95 @@ async function sendTelegramApproval(asset: Row): Promise<{ chatId: string; messa
     { text: "Akceptuję", callback_data: "rf24:approve:" + asset.id },
     { text: "Odrzucam", callback_data: "rf24:reject:" + asset.id }
   ]] }));
-  const response = await fetch("https://api.telegram.org/bot" + token + "/sendVideo", { method: "POST", body: form, signal: AbortSignal.timeout(120_000) });
-  const result = await response.json() as any;
-  if (!response.ok || !result.ok || !result.result?.message_id) throw new Error("Telegram sendVideo failed (" + response.status + ")");
+  let response: Response;
+  try {
+    response = await fetch("https://api.telegram.org/bot" + token + "/sendVideo", { method: "POST", body: form, signal: AbortSignal.timeout(120_000) });
+  } catch {
+    const error = new Error("Telegram sendVideo response was not received");
+    (error as any).deliveryUnknown = true;
+    throw error;
+  }
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    const error = new Error("Telegram sendVideo returned an unreadable response");
+    (error as any).deliveryUnknown = true;
+    throw error;
+  }
+  if (!response.ok || !result.ok || !result.result?.message_id) {
+    const error = new Error("Telegram sendVideo failed (" + response.status + ")");
+    (error as any).deliveryUnknown = response.status >= 500 || (response.ok && result.ok === true);
+    throw error;
+  }
   return { chatId: String(result.result.chat?.id || chatId), messageId: Number(result.result.message_id) };
+}
+
+async function dispatchTelegramApproval(asset: Row): Promise<{ status: string; deliveryUnknown?: boolean }> {
+  const token = env("TELEGRAM_BOT_TOKEN");
+  const chatId = env("TELEGRAM_CHAT_ID");
+  if (!token || !chatId || !env("TELEGRAM_APPROVER_USER_ID") || !env("TELEGRAM_WEBHOOK_SECRET")) {
+    throw new Error("Telegram approval is not fully configured");
+  }
+  const claim = await publisherDb(
+    "shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&status=eq.received",
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        status: "pending_approval",
+        telegram_chat_id: chatId,
+        telegram_message_id: null,
+        updated_at: new Date().toISOString()
+      })
+    }
+  );
+  if (!claim?.[0]) {
+    const current = await publisherDb("shorts_assets?select=status&id=eq." + encodeURIComponent(asset.id) + "&limit=1");
+    return { status: current?.[0]?.status || "unknown" };
+  }
+  await addEvent(asset.id, "approval_requested", "received", "pending_approval", {}, "approval-request:" + asset.id);
+  try {
+    const sent = await sendTelegramApproval(asset);
+    await publisherDb(
+      "shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&telegram_message_id=is.null",
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          telegram_chat_id: sent.chatId,
+          telegram_message_id: sent.messageId,
+          updated_at: new Date().toISOString()
+        })
+      }
+    );
+    await addEvent(asset.id, "approval_delivery_confirmed", "pending_approval", "pending_approval", {
+      telegram_message_id: sent.messageId
+    }, "approval-delivery:" + asset.id);
+    return { status: "pending_approval" };
+  } catch (error) {
+    const deliveryUnknown = Boolean((error as any)?.deliveryUnknown);
+    if (deliveryUnknown) {
+      await addEvent(asset.id, "approval_delivery_unknown", "pending_approval", "pending_approval", {
+        error: safeError(error)
+      }, "approval-unknown:" + asset.id);
+      return { status: "pending_approval", deliveryUnknown: true };
+    }
+    const reverted = await publisherDb(
+      "shorts_assets?id=eq." + encodeURIComponent(asset.id) + "&status=eq.pending_approval&telegram_message_id=is.null",
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ status: "received", telegram_chat_id: null, updated_at: new Date().toISOString() })
+      }
+    );
+    await addEvent(asset.id, "approval_delivery_failed", "pending_approval", reverted?.length ? "received" : "pending_approval", {
+      error: safeError(error)
+    }, "approval-failed:" + asset.id);
+    if (reverted?.length) return { status: "received" };
+    const current = await publisherDb("shorts_assets?select=status&id=eq." + encodeURIComponent(asset.id) + "&limit=1");
+    return { status: current?.[0]?.status || "pending_approval" };
+  }
 }
 
 async function telegram(method: string, payload: Row): Promise<any> {
@@ -723,7 +857,6 @@ async function syncCompletedJobs(): Promise<Response> {
     const runs = await generatorDbAll("short_pipeline_runs?select=id,title,plan,created_at&order=created_at.desc,id.asc");
     const results = [];
     for (const job of jobs) {
-      if (!job.output_filename || !job.output_url) continue;
       try { results.push(await importCompletedJob(job, runs)); }
       catch (error) { results.push({ jobId: job.id, result: "error", error: safeError(error) }); }
     }
@@ -852,11 +985,10 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     const asset = rows?.[0];
     if (!asset || asset.status !== "received") return json({ error: "Only received assets can be sent for approval" }, 409);
     try {
-      const sent = await sendTelegramApproval(asset);
-      await publisherDb("shorts_assets?id=eq." + encodeURIComponent(asset.id), { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "pending_approval", telegram_chat_id: sent.chatId, telegram_message_id: sent.messageId, updated_at: new Date().toISOString() }) });
-      await addEvent(asset.id, "approval_requested", "received", "pending_approval", { telegram_message_id: sent.messageId });
-      return json({ ok: true, status: "pending_approval" });
-    } catch (error) { return json({ error: "Telegram approval delivery failed" }, 502); }
+      const dispatch = await dispatchTelegramApproval(asset);
+      if (dispatch.status === "received") return json({ error: "Telegram approval delivery failed", status: "received" }, 502);
+      return json({ ok: true, status: dispatch.status, delivery_unknown: Boolean(dispatch.deliveryUnknown) });
+    } catch (error) { return json({ error: "Telegram approval dispatch failed" }, 502); }
   }
   const nativeYoutubeMatch = /^\/v1\/shorts\/([0-9a-f-]{36})\/publish-youtube-native$/.exec(url.pathname);
   if (request.method === "POST" && nativeYoutubeMatch) {
