@@ -871,10 +871,15 @@ function postizEnabled(): boolean {
 }
 
 function postizBaseUrl(): string {
-  return normalizePostizBaseUrl(
+  const base = normalizePostizBaseUrl(
     env("POSTIZ_API_URL") || "https://api.postiz.com/public/v1",
     process.env.NODE_ENV !== "development" && process.env.NODE_ENV !== "test"
   );
+  const hostname = new URL(base).hostname.toLowerCase();
+  const configuredHosts = env("POSTIZ_ALLOWED_HOSTS").split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
+  const allowedHosts = configuredHosts.length ? configuredHosts : ["api.postiz.com"];
+  if (!allowedHosts.includes(hostname)) throw new Error("Postiz API host is not on the server-side allowlist");
+  return base;
 }
 
 async function postizRequest(path: string, init: RequestInit = {}): Promise<any> {
@@ -885,6 +890,7 @@ async function postizRequest(path: string, init: RequestInit = {}): Promise<any>
     response = await fetch(postizBaseUrl() + path, {
       ...init,
       headers: { ...(init.headers || {}), Authorization: apiKey },
+      redirect: "error",
       signal: init.signal || AbortSignal.timeout(60_000)
     });
   } catch (error) {
