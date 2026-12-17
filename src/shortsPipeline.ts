@@ -512,7 +512,7 @@ async function sendTelegramApproval(asset: Row): Promise<{ chatId: string; messa
   return { chatId: String(result.result.chat?.id || chatId), messageId: Number(result.result.message_id) };
 }
 
-async function dispatchTelegramApproval(asset: Row): Promise<{ status: string; deliveryUnknown?: boolean }> {
+export async function dispatchTelegramApproval(asset: Row): Promise<{ status: string; deliveryUnknown?: boolean }> {
   const token = env("TELEGRAM_BOT_TOKEN");
   const chatId = env("TELEGRAM_CHAT_ID");
   if (!token || !chatId || !env("TELEGRAM_APPROVER_USER_ID") || !env("TELEGRAM_WEBHOOK_SECRET")) {
