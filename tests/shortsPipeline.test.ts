@@ -251,7 +251,7 @@ testCase("manual sync imports one completed generator MP4 with its existing matc
   const jobId = "stock_script-1797031515707-07zj";
   const filename = "short-916-existing-final.mp4";
   const baseUrl = "http://remix-bankier-flow-studio-do-pix.railway.internal:8080";
-  const mp4 = new Uint8Array(16);
+  const mp4 = new Uint8Array(2048);
   mp4.set(new TextEncoder().encode("....ftypisom"));
   const metadata = {
     tiktok: { caption: "Existing TikTok caption", hashtags: ["#finanse"] },
