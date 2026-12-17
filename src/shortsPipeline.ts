@@ -1348,12 +1348,17 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
     if (!env("POSTIZ_API_KEY")) return json({ configured: false, reachable: false, integrations: [] });
     try {
+      const connection = await postizRequest("/is-connected");
+      if (connection?.connected !== true) {
+        return json({ configured: true, reachable: true, connected: false, integrations: [] }, 503);
+      }
       const configured = parsePostizIntegrations(env("POSTIZ_INTEGRATIONS"));
       const remote = await postizRequest("/integrations");
       const integrations = summarizePostizIntegrations(configured, remote);
       return json({
         configured: true,
         reachable: true,
+        connected: true,
         integrations,
         allConfiguredChannelsConnected: integrations.length > 0 && integrations.every((item) => item.connected && !item.disabled)
       });
