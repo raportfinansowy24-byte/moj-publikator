@@ -863,6 +863,7 @@ async function publishApprovedAssetToNativeInstagram(asset: Row, reconcileOnly =
 }
 
 function postizEnabled(): boolean {
+  if (process.env.NODE_ENV === "test") return false;
   return isPostizPublicationEnabled({
     POSTIZ_PUBLICATION_ENABLED: env("POSTIZ_PUBLICATION_ENABLED"),
     POSTIZ_AUTO_PUBLISH: env("POSTIZ_AUTO_PUBLISH"),
