@@ -385,7 +385,7 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
     }, async () => {
       const result = await dispatchTelegramApproval(asset);
       assert.equal(callbackHandled, true);
-      assert.equal(result.status, "pending_approval");
+      assert.equal(result.status, "approved", "sync must report the concurrent callback decision");
       assert.equal(asset.status, "approved", "send completion must not overwrite the concurrent approval");
       assert.equal(asset.telegram_message_id, 456);
       assert.equal(asset.approved_by, "777");
