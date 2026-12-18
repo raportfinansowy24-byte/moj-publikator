@@ -130,6 +130,7 @@ test("E2E: approved Short publishes privately to YouTube and TikTok and through 
   await withEnv({
     AGENT_API_KEY: "rf24-test-agent-key",
     SHORTS_PUBLICATION_ARMED: "true",
+    RF24_ALLOW_LEGACY_NATIVE_PUBLISHERS: "true",
     NATIVE_YOUTUBE_AUTO_PUBLISH: "true",
     NATIVE_TIKTOK_AUTO_PUBLISH: "true",
     NATIVE_INSTAGRAM_AUTO_PUBLISH: "true",
