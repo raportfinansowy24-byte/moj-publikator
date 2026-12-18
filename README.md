@@ -107,3 +107,8 @@ The Instagram publisher writes a durable idempotency record before creating a Re
 - A durable container ID is stored before status checks. `media_publish` is called only after `FINISHED` and only after `provider_publish_started_at` is durably set.
 - `POST /v1/shorts/:id/reconcile-instagram-native` rechecks a pending container and may publish once if it has reached `FINISHED`; it never repeats an operation whose publish-start marker already exists.
 - The migration adding `provider_publish_started_at` is committed for review only and remains unapplied.
+
+
+## Publishing architecture decision
+
+The approved publication path is the native YouTube, TikTok and Instagram adapters documented below. Postiz is not an approved dependency or fallback. See [the architecture decision and release gates](docs/decisions/2026-12-18-native-publishing-no-postiz.md). Do not enable scheduling, automatic sync, webhook registration, production migrations, production deployment or live publishing without separate owner approval.
