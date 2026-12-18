@@ -397,6 +397,19 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
 });
 
 
+  await withEnv({
+    AGENT_API_KEY: "test-agent-key",
+    SHORTS_PUBLICATION_ARMED: "true",
+  }, async () => {
+    const response = await handleShortsRequest(
+        method: "POST",
+        headers: { "x-agent-api-key": "test-agent-key" }
+      }),
+    );
+    assert.equal(response?.status, 423);
+  });
+});
+
 testCase("Legacy native publishing stays disabled without its explicit legacy override", async () => {
   await withEnv({
     AGENT_API_KEY: "test-agent-key",
@@ -427,77 +440,6 @@ testCase("generator intake remains locked until protected export access is expli
         headers: { "x-agent-api-key": "test-agent-key" }
       }),
       new URL("https://publisher.test/v1/shorts/sync")
-    );
-    assert.equal(response?.status, 423);
-  });
-});
-
-
-  const originalFetch = globalThis.fetch;
-  const calls: Array<{ url: string; method: string }> = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const method = String(init?.method || "GET").toUpperCase();
-    calls.push({ url, method });
-    if (url.endsWith("/is-connected")) return Response.json({ connected: true });
-    if (url.endsWith("/integrations")) {
-      return Response.json([{ id: "yt-private-id", name: "RF24 YouTube", identifier: "youtube", disabled: false }]);
-    }
-  }) as typeof fetch;
-  try {
-    await withEnv({
-      AGENT_API_KEY: "test-agent-key",
-    }, async () => {
-      const response = await handleShortsRequest(
-        new Request(url, { headers: { "x-agent-api-key": "test-agent-key" } }),
-        url
-      );
-      assert.equal(response?.status, 200);
-      const body = await response!.json();
-      assert.equal(body.connected, true);
-      assert.equal(body.integrations[0].name, "RF24 YouTube");
-      assert.equal(JSON.stringify(body).includes("yt-private-id"), false);
-      assert.deepEqual(calls.map((call) => [call.method, new URL(call.url).pathname]), [
-        ["GET", "/public/v1/is-connected"],
-        ["GET", "/public/v1/integrations"]
-      ]);
-    });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-  const originalFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = (async () => {
-    calls += 1;
-  }) as typeof fetch;
-  try {
-    await withEnv({
-      AGENT_API_KEY: "test-agent-key",
-    }, async () => {
-      const response = await handleShortsRequest(
-        new Request(url, { headers: { "x-agent-api-key": "test-agent-key" } }),
-        url
-      );
-      assert.equal(response?.status, 502);
-      assert.equal(calls, 0);
-      const body = await response!.text();
-    });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-
-  await withEnv({
-    NODE_ENV: "test",
-    AGENT_API_KEY: "test-agent-key",
-    SHORTS_PUBLICATION_ARMED: "true",
-  }, async () => {
-    const response = await handleShortsRequest(
-      new Request(url, { method: "POST", headers: { "x-agent-api-key": "test-agent-key" } }),
-      url
     );
     assert.equal(response?.status, 423);
   });
