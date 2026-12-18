@@ -107,3 +107,10 @@ The Instagram publisher writes a durable idempotency record before creating a Re
 - A durable container ID is stored before status checks. `media_publish` is called only after `FINISHED` and only after `provider_publish_started_at` is durably set.
 - `POST /v1/shorts/:id/reconcile-instagram-native` rechecks a pending container and may publish once if it has reached `FINISHED`; it never repeats an operation whose publish-start marker already exists.
 - The migration adding `provider_publish_started_at` is committed for review only and remains unapplied.
+
+
+## Native publishing architecture
+
+The approved destinations are the native YouTube Data API, TikTok Content Posting API and Instagram Graph API adapters already present in this repository. Postiz is not a dependency, fallback or publication target. See [the native publishing contract](docs/native-publishing-contract.md) and [the continuity handoff](docs/RF24-CONTINUITY.md).
+
+The intake pipeline imports completed MP4 files and existing social metadata only. It validates metadata matches, export paths, MP4 signatures, size and checksums; duplicates are idempotently rejected. Missing or ambiguous metadata is recorded as `metadata_missing` and is never regenerated. Telegram approval does not publish. Each native provider requires its own separate consent and independent server-side safety gates. Scheduler, webhook registration, production migrations, production deployment and live publication remain disabled pending separate owner approval.
