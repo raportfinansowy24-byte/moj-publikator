@@ -396,20 +396,6 @@ testCase("Telegram callback can approve while sendVideo is still awaiting its re
   }
 });
 
-
-  await withEnv({
-    AGENT_API_KEY: "test-agent-key",
-    SHORTS_PUBLICATION_ARMED: "true",
-  }, async () => {
-    const response = await handleShortsRequest(
-        method: "POST",
-        headers: { "x-agent-api-key": "test-agent-key" }
-      }),
-    );
-    assert.equal(response?.status, 423);
-  });
-});
-
 testCase("Legacy native publishing stays disabled without its explicit legacy override", async () => {
   await withEnv({
     AGENT_API_KEY: "test-agent-key",
