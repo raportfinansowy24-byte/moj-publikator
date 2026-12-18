@@ -101,3 +101,29 @@ Git is the source of truth. Use isolated branches and small PRs. Verify actual c
 ## Recovery rule
 
 Resume from this file and the repository. Never store API keys, OAuth tokens, refresh tokens, passwords or other secrets in this file, Git commits, issues or chat.
+
+## 18 December 2026 — verified post-PR #37 state
+
+- PR #37, `Add secure native Shorts intake without Postiz`, was squash-merged to `main` as `025e42b1aca86d17885ef94798fbf9754507b639`.
+- GitHub checks for that commit passed: Publisher CI, Shorts publisher checks, and Publisher database migration checks. Migration validation used isolated PostgreSQL, not the production Supabase project.
+- Railway publisher deployment for that commit was confirmed successful; `GET /health` returned HTTP 200. A later configuration-only deployment was initiated to add the publisher's private Railway generator base URL; its status must be rechecked before treating it as live.
+- Railway private endpoint for the generator service is `remix-bankier-flow-studio-do-pix`; public generator domain remains configured. Private networking alone does not protect routes exposed through the public domain.
+- The publisher's staged `GENERATOR_BASE_URL` change was committed for deployment after owner authorization. It does not enable intake by itself.
+- Publisher `.env.example` requires `SUPABASE_SERVICE_ROLE_KEY`, `GENERATOR_SUPABASE_SERVICE_ROLE_KEY`, `AGENT_API_KEY`, `APP_URL`, Telegram approver/webhook settings, and provider credentials. Railway inventory did not show all of these names. Secret values are never stored in this document.
+- The publisher database project `ddishvpzbmjmbtziovgz` reports `ACTIVE_HEALTHY`, but read-only table and migration listing still times out. Supabase issue checks report unavailable/hibernated. Production schema and private bucket are therefore unverified; no production migration was applied.
+- The generator contains an existing authenticated publisher API: `GET /api/publisher/shorts` and `GET /api/publisher/shorts/:jobId/download`, both guarded by `Authorization: Bearer PUBLISHER_API_KEY`. It can expose selected existing metadata including `metadata.socialMeta` when present in publisher context. However, the generator's Railway inventory did not show `PUBLISHER_API_KEY`; the API is not currently proven usable. Its unauthenticated assembly routes remain a separate exposure and must not be used for production intake.
+- Do not use the generator's broad `SUPABASE_SERVICE_ROLE_KEY` as a shortcut. Do not modify/rebuild the generator within this workstream.
+- No production intake sync, Telegram webhook registration, scheduler, or publication was run. Native publishing and publication arming remain disabled by default and must stay disabled.
+
+### Updated release blockers
+
+1. Restore reliable read-only access to publisher Supabase and verify migrations, tables, RLS and private `rf24-shorts` bucket.
+2. Prove a least-privilege metadata and MP4 transfer path. First assess the existing authenticated publisher API and the availability of its key without changing the generator. Verify whether it actually returns the required original `plan.socialMeta`; do not assume that `short_metadata.publisherContext.socialMeta` is equivalent.
+3. Keep the public assembly endpoints out of production intake until access is demonstrably controlled.
+4. Provision publisher-side server secrets only after confirming exact requirements; never share values in GitHub or chat.
+5. Verify Telegram bot status, webhook configuration and approver identity without sending approval messages or registering a webhook until specifically approved.
+6. Complete non-publishing E2E intake/approval tests only after the above dependencies are verified.
+
+### Current handoff
+
+The durable central project register is `/RaportFinansowy24/CENTRALNY_REJESTR_PROJEKTOW_I_PRAC_RF24_v1.4.md`. Recheck live Railway deployment `b9c7bf66-746c-4557-aa32-82ee43d43496` before assuming the private-host configuration is deployed. The only prohibited action under the owner's latest authorization is publication; however, the standing project boundary against modifying or rebuilding the generator remains in force.
