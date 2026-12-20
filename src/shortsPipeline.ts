@@ -93,7 +93,7 @@ export function hasPlatformConsent(asset: Row, platform: "youtube" | "tiktok" | 
 
 function safeError(error: unknown): string {
   let message = error instanceof Error ? error.message : "Unknown error";
-  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY"]) {
+  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET", "SUPABASE_SERVICE_ROLE_KEY", "GENERATOR_SUPABASE_SERVICE_ROLE_KEY", "AGENT_API_KEY", "GENERATOR_ASSEMBLY_EXPORT_KEY"]) {
     const secret = env(key);
     if (secret) message = message.split(secret).join("[redacted]");
   }
@@ -171,9 +171,15 @@ function generatorBaseUrl(): string {
   return validateGeneratorBaseUrl(env("GENERATOR_BASE_URL") || DEFAULT_GENERATOR_URL);
 }
 
+export function generatorAssemblyExportHeaders(accept: string): Record<string, string> {
+  const key = env("GENERATOR_ASSEMBLY_EXPORT_KEY");
+  if (!key) throw new Error("Generator assembly export key is not configured");
+  return { Accept: accept, "x-generator-assembly-export-key": key };
+}
+
 async function generatorJson(path: string): Promise<any> {
   const response = await fetch(generatorBaseUrl() + path, {
-    headers: { Accept: "application/json" },
+    headers: generatorAssemblyExportHeaders("application/json"),
     signal: AbortSignal.timeout(25_000)
   });
   if (!response.ok) throw new Error("Generator assembly status request failed (" + response.status + ")");
@@ -365,7 +371,7 @@ async function importCompletedJob(job: Row, runs: Row[]): Promise<Row> {
   }
 
   const download = await fetch(baseUrl + expectedPath, {
-    headers: { Accept: "video/mp4" },
+    headers: generatorAssemblyExportHeaders("video/mp4"),
     signal: AbortSignal.timeout(120_000)
   });
   if (!download.ok) throw new Error("Generator MP4 download failed (" + download.status + ")");
