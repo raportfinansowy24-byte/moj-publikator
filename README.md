@@ -114,3 +114,7 @@ The Instagram publisher writes a durable idempotency record before creating a Re
 The only supported publication destinations are the native YouTube Data API, TikTok Content Posting API and Instagram Graph API adapters already present in this repository. See [the native publishing contract](docs/native-publishing-contract.md) and [the continuity handoff](docs/RF24-CONTINUITY.md).
 
 The intake pipeline imports completed MP4 files and existing social metadata only. It validates metadata matches, export paths, MP4 signatures, size and checksums; duplicates are idempotently rejected. Missing or ambiguous metadata is recorded as `metadata_missing` and is never regenerated. Telegram approval does not publish. Each native provider requires its own separate consent and independent server-side safety gates. Scheduler, webhook registration, production migrations, production deployment and live publication remain disabled pending separate owner approval.
+
+## Publishing architecture decision
+
+The approved publication path is the native YouTube, TikTok and Instagram adapters documented below. Postiz is not an approved dependency or fallback. See [the architecture decision and release gates](docs/decisions/2026-12-18-native-publishing-no-postiz.md). Do not enable scheduling, automatic sync, webhook registration, production migrations, production deployment or live publishing without separate owner approval.
