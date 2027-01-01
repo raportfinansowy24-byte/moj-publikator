@@ -48,6 +48,20 @@ Review `supabase/migrations/20261212010000_create_shorts_publisher.sql`. It adds
 
 ## Environment
 
+Creator ↔ Publisher connection (Creator = `Remix-Bankier-Flow-Studio-do-Pixabay`):
+
+- `CREATOR_BASE_URL` — public base URL of the creator (e.g. `https://<creator>.up.railway.app`), or its `railway.internal` URL when both services share a Railway private network. No trailing slash needed.
+- `CREATOR_PUBLISHER_KEY` — must match `PUBLISHER_API_KEY` set on the creator (Railway Variables / AI Studio Secrets). Sent as `Authorization: Bearer <key>`.
+
+With both variables set, the publisher exposes the authenticated bridge (all behind the existing `x-agent-api-key` gate):
+
+- `GET /v1/shorts/creator/status` — creator publisher status (public on the creator side)
+- `GET /v1/shorts/creator?includePublished=1` — list finished shorts ready to publish
+- `GET /v1/shorts/creator/:jobId/download` — streams the exact MP4 from the creator
+- `POST /v1/shorts/creator/:jobId/ack` — `{ platform, publishedUrl, notes }` acknowledgement back to the creator
+
+Fail-closed: without `CREATOR_BASE_URL`/`CREATOR_PUBLISHER_KEY` the bridge returns `503 CREATOR_NOT_CONFIGURED` instead of guessing a host. This complements the existing Supabase-based sync (`/v1/shorts/sync`); it does not replace it.
+
 
 ## Checks
 

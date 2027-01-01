@@ -6,6 +6,14 @@ import { reconcileYouTubeResumableUpload } from "./youtube.ts";
 import { publishApprovedTikTok } from "./nativeTikTokPublisher.ts";
 import { fetchTikTokPublishStatus, uploadTikTokVideoChunks } from "./tiktok.ts";
 import { publishApprovedInstagramReel } from "./nativeInstagramPublisher.ts";
+import {
+  ackCreatorShort,
+  downloadCreatorShort,
+  getCreatorPublisherStatus,
+  isCreatorPublisherConfigured,
+  listCreatorShorts,
+  resolveCreatorPublisherConfig,
+} from "./creatorPublisherClient.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
@@ -974,6 +982,67 @@ export async function handleShortsRequest(request: Request, url: URL): Promise<R
       return json({ error: "Generator assembly intake is disabled until the protected export path is explicitly verified" }, 423);
     }
     return syncCompletedJobs();
+  }
+  // Creator Publisher API bridge (Remix-Bankier-Flow-Studio-do-Pixabay):
+  // authenticated M2M pull of finished shorts via /api/publisher/* instead of
+  // the legacy assembly download path. Configured by CREATOR_BASE_URL +
+  // CREATOR_PUBLISHER_KEY (must match PUBLISHER_API_KEY on the creator).
+  if (request.method === "GET" && url.pathname === "/v1/shorts/creator/status") {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const config = resolveCreatorPublisherConfig();
+    if (!config.baseUrl) return json({ configured: false, reachable: false, error: "CREATOR_BASE_URL is not set" });
+    try {
+      const status = await getCreatorPublisherStatus(config);
+      return json({ configured: isCreatorPublisherConfigured(config), reachable: true, creator: status });
+    } catch (error) {
+      return json({ configured: isCreatorPublisherConfigured(config), reachable: false, error: safeError(error) }, 502);
+    }
+  }
+  if (request.method === "GET" && url.pathname === "/v1/shorts/creator") {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const config = resolveCreatorPublisherConfig();
+    try {
+      const list = await listCreatorShorts(config, {
+        includePublished: url.searchParams.get("includePublished") === "1",
+      });
+      return json(list);
+    } catch (error) {
+      return json({ error: safeError(error) }, error instanceof Error && error.message.startsWith("CREATOR_NOT_CONFIGURED") ? 503 : 502);
+    }
+  }
+  const creatorDownloadMatch = /^\/v1\/shorts\/creator\/([A-Za-z0-9_-]{6,64})\/download$/.exec(url.pathname);
+  if (request.method === "GET" && creatorDownloadMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const config = resolveCreatorPublisherConfig();
+    try {
+      const file = await downloadCreatorShort(config, creatorDownloadMatch[1]);
+      return new Response(file.bytes, {
+        headers: {
+          "Content-Type": file.contentType,
+          "Content-Disposition": `attachment; filename="${file.filename}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (error) {
+      return json({ error: safeError(error) }, error instanceof Error && error.message.startsWith("CREATOR_NOT_CONFIGURED") ? 503 : 502);
+    }
+  }
+  const creatorAckMatch = /^\/v1\/shorts\/creator\/([A-Za-z0-9_-]{6,64})\/ack$/.exec(url.pathname);
+  if (request.method === "POST" && creatorAckMatch) {
+    if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
+    const config = resolveCreatorPublisherConfig();
+    let body: { platform?: unknown; publishedUrl?: unknown; notes?: unknown };
+    try { body = await request.json(); } catch { return json({ error: "Invalid JSON body" }, 400); }
+    try {
+      const result = await ackCreatorShort(config, creatorAckMatch[1], {
+        platform: typeof body.platform === "string" ? body.platform : undefined,
+        publishedUrl: typeof body.publishedUrl === "string" ? body.publishedUrl : undefined,
+        notes: typeof body.notes === "string" ? body.notes : undefined,
+      });
+      return json(result);
+    } catch (error) {
+      return json({ error: safeError(error) }, error instanceof Error && error.message.startsWith("CREATOR_NOT_CONFIGURED") ? 503 : 502);
+    }
   }
   if (request.method === "GET" && url.pathname === "/v1/telegram/status") {
     if (!authorized(request)) return json({ error: "Unauthorized" }, 401);
